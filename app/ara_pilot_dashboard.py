@@ -364,7 +364,7 @@ if st.button("Test direct Storage download for Document #1"):
         elif probe_response.ok:
             st.warning("Direct Storage API returned file bytes. This is expected ONLY for authorized Institution 3 accounts.")
         else:
-            st.error("Storage returned HTTP " + str(probe_response.status_code) + "; investigate before interpreting the result.")
+            st.error("Storage returned HTTP " + str(probe_response.status_code) + ". Error details: " + str(probe_response.text[:500]))
     except requests.RequestException:
         st.error("Direct Storage test failed to complete.")
 
