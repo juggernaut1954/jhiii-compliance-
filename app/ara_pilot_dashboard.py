@@ -348,6 +348,26 @@ if st.button("Test authenticated document API access"):
     except (requests.RequestException, ValueError):
         st.error("API test could not complete; no authorization result established.")
 
+
+st.divider()
+st.subheader("Direct private Storage API test")
+st.caption("Read-only security probe for test Document #1. Uses your signed-in JWT directly against Supabase Storage; does not modify any file.")
+if st.button("Test direct Storage download for Document #1"):
+    try:
+        probe_path = "3/6/28e00659-8b06-4fe6-982a-db45df5614dd/document.pdf"
+        probe_response = requests.get(
+            BASE + "/storage/v1/object/authenticated/ara-evidence-private/" + probe_path,
+            headers={"apikey": KEY, "Authorization": "Bearer " + token},
+            timeout=40)
+        if probe_response.status_code in (401, 403, 404):
+            st.success("Direct Storage API did not release the file (HTTP " + str(probe_response.status_code) + ").")
+        elif probe_response.ok:
+            st.warning("Direct Storage API returned file bytes. This is expected ONLY for authorized Institution 3 accounts.")
+        else:
+            st.error("Storage returned HTTP " + str(probe_response.status_code) + "; investigate before interpreting the result.")
+    except requests.RequestException:
+        st.error("Direct Storage test failed to complete.")
+
 st.divider()
 st.subheader("Independent evidence review")
 if "independent_reviewer" in roles:
