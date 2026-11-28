@@ -434,6 +434,40 @@ if int(entity) == 3 and "evidence_contributor" in roles:
 else:
     st.info("Use the Institution 3 evidence contributor test account.")
 
+
+st.divider()
+st.subheader("Cross-institution disposable mutation test")
+st.caption("Controlled synthetic fixture only: Evidence #9, Document #2. Never targets Document #1.")
+if int(entity) == 4 and "compliance_officer" in roles:
+    if st.button("Test cross-institution replacement and deletion of disposable fixture"):
+        fixture_path = "3/9/9e1536cc-f0f4-4294-b4d4-ab8cded5b930/document.png"
+        root = BASE + "/storage/v1/object/"
+        bucket = "ara-evidence-private"
+        h = {"apikey": KEY, "Authorization": "Bearer " + token}
+        import struct
+        import zlib
+        def probe_chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+        payload = b"\x89PNG\r\n\x1a\n" + probe_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + probe_chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\xff")) + probe_chunk(b"IEND", b"")
+        try:
+            put = requests.put(root + bucket + "/" + fixture_path, headers={**h, "Content-Type": "image/png"}, data=payload, timeout=40)
+            st.write("Replacement HTTP " + str(put.status_code))
+            if put.ok:
+                st.error("Unexpected replacement success; stop and investigate.")
+            else:
+                upsert = requests.post(root + bucket + "/" + fixture_path, headers={**h, "Content-Type": "image/png", "x-upsert": "true"}, data=payload, timeout=40)
+                st.write("Upsert HTTP " + str(upsert.status_code))
+                if upsert.ok:
+                    st.error("Unexpected upsert success; stop and investigate.")
+                else:
+                    deleted = requests.delete(root + bucket, headers=h, json={"prefixes":[fixture_path]}, timeout=40)
+                    st.write("Deletion HTTP " + str(deleted.status_code))
+                    st.info("Requests completed. Authorized reviewer must independently verify original fixture bytes before declaring a pass.")
+        except requests.RequestException:
+            st.error("Network error; test incomplete.")
+else:
+    st.info("Use Institution 4 compliance officer for this test.")
+
 st.divider()
 st.subheader("Independent evidence review")
 if "independent_reviewer" in roles:
