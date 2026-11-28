@@ -328,6 +328,26 @@ if any(role in roles for role in ("independent_reviewer", "compliance_officer", 
 else:
     st.info("Your role does not allow document review.")
 
+
+st.divider()
+st.subheader("Document API authorization test")
+st.caption("Controlled test only. Checks whether the authenticated verification API denies a document ID outside your institution.")
+api_test_document = st.number_input("Test document ID", min_value=1, value=1, step=1, key="ara_api_test_document")
+if st.button("Test authenticated document API access"):
+    try:
+        api_test = requests.post(BASE + "/functions/v1/ara-verify-evidence-document",
+            headers={"apikey": KEY, "Authorization": "Bearer " + token,
+                     "Content-Type": "application/json"},
+            json={"document_id": int(api_test_document)}, timeout=45)
+        if api_test.status_code in (401,403):
+            st.success("API denied access (HTTP " + str(api_test.status_code) + ").")
+        elif api_test.ok and api_test.json().get("verified") is True:
+            st.warning("API allowed this account to verify the document. This is expected ONLY for an authorized institution.")
+        else:
+            st.error("API returned HTTP " + str(api_test.status_code) + ". Inspect before interpreting this as an access-control result.")
+    except (requests.RequestException, ValueError):
+        st.error("API test could not complete; no authorization result established.")
+
 st.divider()
 st.subheader("Independent evidence review")
 if "independent_reviewer" in roles:
