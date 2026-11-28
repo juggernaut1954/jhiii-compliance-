@@ -368,6 +368,72 @@ if st.button("Test direct Storage download for Document #1"):
     except requests.RequestException:
         st.error("Direct Storage test failed to complete.")
 
+
+st.divider()
+st.subheader("Disposable Storage mutation test")
+st.caption("Creates a NEW fictional evidence record and synthetic PNG. Never targets an existing document. Uses only your own authenticated token.")
+if int(entity) == 3 and "evidence_contributor" in roles:
+    if st.button("Create disposable fixture and test replacement and deletion"):
+        import struct
+        import zlib
+        def fixture_png(rgb):
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"\x00" + bytes(rgb))) + chunk(b"IEND", b""))
+        original = fixture_png((10, 20, 30))
+        replacement = fixture_png((90, 80, 70))
+        expected = hashlib.sha256(original).hexdigest()
+        fixture_id = call("POST", "/rest/v1/rpc/ara_submit_assignment_evidence", token,
+                          {"p_assignment": 4, "p_reference": "DISPOSABLE-STORAGE-PROBE-" + str(uuid.uuid4()),
+                           "p_description": "Synthetic security test only; never use as compliance evidence."})
+        if fixture_id is not None and int(fixture_id) > 6:
+            fixture_path = f"3/{int(fixture_id)}/{uuid.uuid4()}/document.png"
+            root = BASE + "/storage/v1/object/"
+            bucket = "ara-evidence-private"
+            h = {"apikey": KEY, "Authorization": "Bearer " + token}
+            upload_h = {**h, "Content-Type": "image/png", "x-upsert": "false"}
+            try:
+                created = requests.post(root + bucket + "/" + fixture_path, headers=upload_h, data=original, timeout=40)
+                if not created.ok:
+                    st.error("Fixture upload failed: HTTP " + str(created.status_code))
+                else:
+                    registered = call("POST", "/rest/v1/rpc/ara_register_evidence_document", token,
+                        {"p_evidence": int(fixture_id), "p_path": fixture_path, "p_file_name": "disposable-security-test.png",
+                         "p_mime_type": "image/png", "p_size": len(original), "p_sha256": expected})
+                    if registered is not None and int(registered) > 1:
+                        st.write("Disposable evidence #" + str(fixture_id) + ", document #" + str(registered))
+                        def intact():
+                            r = requests.get(root + "authenticated/" + bucket + "/" + fixture_path, headers=h, timeout=40)
+                            return r.ok and hashlib.sha256(r.content).hexdigest() == expected
+                        if not intact():
+                            st.error("Baseline retrieval failed; mutation tests skipped.")
+                        else:
+                            put = requests.put(root + bucket + "/" + fixture_path, headers=upload_h, data=replacement, timeout=40)
+                            upsert = requests.post(root + bucket + "/" + fixture_path,
+                                headers={**upload_h, "x-upsert": "true"}, data=replacement, timeout=40)
+                            unchanged = intact()
+                            st.write("Replacement HTTP " + str(put.status_code) + "; upsert HTTP " + str(upsert.status_code))
+                            if unchanged and not put.ok and not upsert.ok:
+                                st.success("Replacement and upsert rejected; original digest unchanged.")
+                            else:
+                                st.error("Replacement test failed or inconclusive. Deletion skipped.")
+                            if unchanged and not put.ok and not upsert.ok:
+                                deleted = requests.delete(root + bucket, headers=h, json={"prefixes": [fixture_path]}, timeout=40)
+                                st.write("Deletion HTTP " + str(deleted.status_code))
+                                if intact():
+                                    st.success("Original fixture remains readable with unchanged digest after deletion request.")
+                                else:
+                                    st.error("Deletion test failed or inconclusive: original fixture no longer verified.")
+                    else:
+                        st.error("Fixture registration failed; no mutation requests sent.")
+            except requests.RequestException:
+                st.error("Network error; test incomplete. Do not assume a pass.")
+        else:
+            st.error("New fixture evidence could not be established; no mutation requests sent.")
+else:
+    st.info("Use the Institution 3 evidence contributor test account.")
+
 st.divider()
 st.subheader("Independent evidence review")
 if "independent_reviewer" in roles:
