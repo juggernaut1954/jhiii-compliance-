@@ -121,6 +121,16 @@ st.caption("Secure institutional workspace")
 st.subheader("Workspace overview")
 memberships = access.get("memberships", []) if isinstance(access, dict) else []
 entities = [int(m["entity_id"]) for m in memberships if isinstance(m, dict) and m.get("entity_id")]
+# Discard prepared document bytes and listings if current permissions change.
+permission_fingerprint = repr(sorted(
+    (int(m["entity_id"]), tuple(sorted(m.get("roles", []))))
+    for m in memberships if isinstance(m, dict) and m.get("entity_id")
+))
+if st.session_state.get("ara_permission_fingerprint") != permission_fingerprint:
+    for cache_key in ("ara_verified_download", "ara_documents", "ara_document_scope",
+                      "ara_attach_options", "ara_attach_entity", "ara_records", "ara_record_scope"):
+        st.session_state.pop(cache_key, None)
+    st.session_state["ara_permission_fingerprint"] = permission_fingerprint
 col_a, col_b, col_c = st.columns(3)
 col_a.metric("Authorized institutions", len(entities))
 col_b.metric("Account type", "Platform admin" if access.get("platform_admin") else "Institutional")
