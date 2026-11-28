@@ -285,13 +285,22 @@ if any(role in roles for role in ("independent_reviewer", "compliance_officer", 
                     response = requests.get(BASE + "/storage/v1/object/authenticated/ara-evidence-private/" + doc["storage_path"],
                                             headers={"apikey": KEY, "Authorization": "Bearer " + token}, timeout=40)
                     if response.ok:
+                        call("POST", "/rest/v1/rpc/ara_log_document_access", token,
+                             {"p_document": int(doc["document_id"]), "p_action": "retrieved",
+                              "p_details": {"channel": "pilot_dashboard"}}, quiet=True)
                         downloaded = response.content
                         verified = (len(downloaded) == int(doc["size_bytes"]) and
                                     hashlib.sha256(downloaded).hexdigest() == doc["sha256_hex"])
                         if verified:
+                            call("POST", "/rest/v1/rpc/ara_log_document_access", token,
+                                 {"p_document": int(doc["document_id"]), "p_action": "integrity_verified",
+                                  "p_details": {"channel": "pilot_dashboard"}}, quiet=True)
                             st.session_state["ara_verified_download"] = (int(doc["document_id"]), downloaded, doc["file_name"], doc["mime_type"])
                             st.success("Stored bytes match the registered size and SHA-256 digest.")
                         else:
+                            call("POST", "/rest/v1/rpc/ara_log_document_access", token,
+                                 {"p_document": int(doc["document_id"]), "p_action": "integrity_failed",
+                                  "p_details": {"channel": "pilot_dashboard"}}, quiet=True)
                             st.session_state.pop("ara_verified_download", None)
                             st.error("Integrity mismatch. Download withheld.")
                     else:
