@@ -150,7 +150,7 @@ if st.session_state.get("ara_record_scope") == (entity, kind):
 
 st.divider()
 st.subheader("Submit obligation evidence")
-st.caption("Evidence references and descriptions only. File upload and document custody are not yet enabled.")
+st.caption("Submit evidence references here; attach fictional supporting files in the separate document section below.")
 selected_membership = next((m for m in memberships if m.get("entity_id") == entity), {})
 roles = selected_membership.get("roles", [])
 if "evidence_contributor" in roles:
@@ -240,6 +240,51 @@ if "evidence_contributor" in roles:
             st.info("No unreviewed evidence in the first 100 records. Submit a new fictional evidence record.")
 else:
     st.info("Only an authorized evidence contributor may attach documents.")
+
+
+st.divider()
+st.subheader("Review stored supporting documents")
+st.caption("Authenticated document access only. Use fictional test files until custody testing is complete.")
+if any(role in roles for role in ("independent_reviewer", "compliance_officer", "evidence_contributor")):
+    evidence_number = st.number_input("Evidence record ID to inspect", min_value=1, step=1, value=6)
+    if st.button("Load registered documents"):
+        documents = call("POST", "/rest/v1/rpc/ara_list_evidence_documents", token,
+                         {"p_entity": int(entity), "p_evidence": int(evidence_number)})
+        st.session_state["ara_documents"] = documents if isinstance(documents, list) else []
+        st.session_state["ara_document_scope"] = (entity, int(evidence_number))
+    if st.session_state.get("ara_document_scope") == (entity, int(evidence_number)):
+        docs = st.session_state.get("ara_documents", [])
+        if not docs:
+            st.info("No registered documents are available to this account for this evidence record.")
+        for doc in docs:
+            st.write("**Document #" + str(doc["document_id"]) + ": " + str(doc["file_name"]) + "**")
+            st.caption("Size: " + str(doc["size_bytes"]) + " bytes · SHA-256 recorded: " + str(doc["sha256_hex"]))
+            if st.button("Verify and prepare download #" + str(doc["document_id"]), key="ara_get_doc_" + str(doc["document_id"])):
+                try:
+                    response = requests.get(BASE + "/storage/v1/object/authenticated/ara-evidence-private/" + doc["storage_path"],
+                                            headers={"apikey": KEY, "Authorization": "Bearer " + token}, timeout=40)
+                    if response.ok:
+                        downloaded = response.content
+                        verified = (len(downloaded) == int(doc["size_bytes"]) and
+                                    hashlib.sha256(downloaded).hexdigest() == doc["sha256_hex"])
+                        if verified:
+                            st.session_state["ara_verified_download"] = (int(doc["document_id"]), downloaded, doc["file_name"], doc["mime_type"])
+                            st.success("Stored bytes match the registered size and SHA-256 digest.")
+                        else:
+                            st.session_state.pop("ara_verified_download", None)
+                            st.error("Integrity mismatch. Download withheld.")
+                    else:
+                        st.session_state.pop("ara_verified_download", None)
+                        st.error("Authenticated storage denied document access.")
+                except requests.RequestException:
+                    st.error("Storage download failed. Please retry.")
+            verified_doc = st.session_state.get("ara_verified_download")
+            if verified_doc and verified_doc[0] == int(doc["document_id"]):
+                st.download_button("Download verified test file #" + str(doc["document_id"]),
+                                   data=verified_doc[1], file_name=verified_doc[2],
+                                   mime=verified_doc[3], key="ara_download_" + str(doc["document_id"]))
+else:
+    st.info("Your role does not allow document review.")
 
 st.divider()
 st.subheader("Independent evidence review")
