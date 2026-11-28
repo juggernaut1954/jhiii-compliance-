@@ -75,6 +75,11 @@ if st.sidebar.button("Sign out"):
     st.session_state.pop("ara_token", None)
     st.session_state.pop("ara_access", None)
     st.session_state.pop("ara_refresh", None)
+    st.session_state.pop("ara_verified_download", None)
+    st.session_state.pop("ara_documents", None)
+    st.session_state.pop("ara_document_scope", None)
+    st.session_state.pop("ara_attach_options", None)
+    st.session_state.pop("ara_attach_entity", None)
     st.rerun()
 
 if not st.session_state.get("ara_token"):
@@ -106,6 +111,12 @@ if access is None and st.session_state.get("ara_refresh"):
 if access is None:
     st.warning("Your session is unavailable. Sign out and sign in again.")
     st.stop()
+# Clear sensitive cached downloads whenever the authenticated identity changes.
+if st.session_state.get("ara_document_session_token") != token:
+    st.session_state.pop("ara_verified_download", None)
+    st.session_state.pop("ara_documents", None)
+    st.session_state.pop("ara_document_scope", None)
+    st.session_state["ara_document_session_token"] = token
 st.caption("Secure institutional workspace")
 st.subheader("Workspace overview")
 memberships = access.get("memberships", []) if isinstance(access, dict) else []
