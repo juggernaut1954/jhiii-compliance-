@@ -292,11 +292,23 @@ if any(role in roles for role in ("independent_reviewer", "compliance_officer", 
                         verified = (len(downloaded) == int(doc["size_bytes"]) and
                                     hashlib.sha256(downloaded).hexdigest() == doc["sha256_hex"])
                         if verified:
+                            try:
+                                server_check = requests.post(BASE + "/functions/v1/ara-verify-evidence-document",
+                                    headers={"apikey": KEY, "Authorization": "Bearer " + token,
+                                             "Content-Type": "application/json"},
+                                    json={"document_id": int(doc["document_id"])}, timeout=50)
+                                server_verified = server_check.ok and server_check.json().get("verified") is True
+                            except (requests.RequestException, ValueError):
+                                server_verified = False
+                            if not server_verified:
+                                st.session_state.pop("ara_verified_download", None)
+                                st.error("Server-side integrity verification failed. Review approval remains blocked.")
+                                st.stop()
                             call("POST", "/rest/v1/rpc/ara_log_document_access", token,
                                  {"p_document": int(doc["document_id"]), "p_action": "integrity_verified",
                                   "p_details": {"channel": "pilot_dashboard"}}, quiet=True)
                             st.session_state["ara_verified_download"] = (int(doc["document_id"]), downloaded, doc["file_name"], doc["mime_type"])
-                            st.success("Stored bytes match the registered size and SHA-256 digest.")
+                            st.success("Client and server verification passed. Stored bytes match the registered SHA-256 digest.")
                         else:
                             call("POST", "/rest/v1/rpc/ara_log_document_access", token,
                                  {"p_document": int(doc["document_id"]), "p_action": "integrity_failed",
