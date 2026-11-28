@@ -5,6 +5,8 @@ Required Render environment: SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY.
 Never configure a service_role/secret key here.
 """
 import os
+import hashlib
+import uuid
 from html import escape
 import requests
 import streamlit as st
@@ -182,6 +184,62 @@ if "evidence_contributor" in roles:
                         st.success("Evidence submitted. Record ID: " + str(result))
 else:
     st.info("Only an authorized evidence contributor can submit evidence for this institution.")
+
+
+st.divider()
+st.subheader("Attach supporting document")
+st.caption("TEST FILES ONLY. Private storage pilot; file-integrity and custody controls are not yet independently certified.")
+if "evidence_contributor" in roles:
+    if st.button("Load evidence available for attachment"):
+        available_evidence = call("POST", "/rest/v1/rpc/ara_institution_records", token,
+                                  {"p_entity": int(entity), "p_kind": "evidence", "p_after": 0, "p_limit": 100})
+        review_history = call("POST", "/rest/v1/rpc/ara_institution_records", token,
+                              {"p_entity": int(entity), "p_kind": "evidence_reviews", "p_after": 0, "p_limit": 100})
+        if available_evidence is not None and review_history is not None:
+            reviewed = {int(r["evidence_id"]) for r in review_history if r.get("evidence_id") is not None}
+            st.session_state["ara_attach_options"] = [e for e in available_evidence if int(e["id"]) not in reviewed]
+            st.session_state["ara_attach_entity"] = entity
+    if st.session_state.get("ara_attach_entity") == entity:
+        candidates = st.session_state.get("ara_attach_options", [])
+        if candidates:
+            evidence_choice = st.selectbox("Evidence record", [int(e["id"]) for e in candidates],
+                                           format_func=lambda i: "Evidence #" + str(i))
+            file = st.file_uploader("Supporting document (PDF, PNG or JPEG; maximum 10 MB)",
+                                    type=["pdf", "png", "jpg", "jpeg"], key="ara_document_upload")
+            if st.button("Upload fictional test document"):
+                if file is None:
+                    st.error("Choose a test document.")
+                else:
+                    contents = file.getvalue()
+                    mime = {"pdf":"application/pdf", "png":"image/png", "jpg":"image/jpeg", "jpeg":"image/jpeg"}.get(file.name.rsplit(".",1)[-1].lower())
+                    if not contents or len(contents)>10485760 or mime is None:
+                        st.error("Invalid document type or size.")
+                    else:
+                        suffix = file.name.rsplit(".",1)[-1].lower()
+                        path = f"{int(entity)}/{int(evidence_choice)}/{uuid.uuid4()}/document.{suffix}"
+                        headers = {"apikey": KEY, "Authorization": "Bearer " + token,
+                                   "Content-Type": mime, "x-upsert": "false"}
+                        try:
+                            upload = requests.post(BASE + "/storage/v1/object/ara-evidence-private/" + path,
+                                                   headers=headers, data=contents, timeout=40)
+                            if not upload.ok:
+                                st.error("Private storage rejected the upload. No evidence document was registered.")
+                            else:
+                                document_id = call("POST", "/rest/v1/rpc/ara_register_evidence_document", token,
+                                    {"p_evidence": int(evidence_choice), "p_path": path,
+                                     "p_file_name": file.name[:255], "p_mime_type": mime,
+                                     "p_size": len(contents), "p_sha256": hashlib.sha256(contents).hexdigest()})
+                                if document_id is None:
+                                    st.error("Upload succeeded but registration failed. Contact the administrator to reconcile the orphaned test file.")
+                                else:
+                                    st.success("Test document registered. Document ID: " + str(document_id))
+                                    st.session_state.pop("ara_attach_options", None)
+                        except requests.RequestException:
+                            st.error("Upload connection failed. Check storage before retrying.")
+        else:
+            st.info("No unreviewed evidence in the first 100 records. Submit a new fictional evidence record.")
+else:
+    st.info("Only an authorized evidence contributor may attach documents.")
 
 st.divider()
 st.subheader("Independent evidence review")
