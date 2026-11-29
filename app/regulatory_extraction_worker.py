@@ -326,17 +326,17 @@ def extract_one_chunk(document_id):
                 selection = rpc(conn, 'SELECT public.ara_worker_next_chunk_document()', {})
                 if selection['status'] != 'ready':
                     print('Automatic queue status: ' + str(selection['status']), flush=True)
-                    return
+                    return False
                 document_id = selection['document_id']
                 print(f'Automatic queue selected document {document_id}', flush=True)
             final = rpc(conn, 'SELECT public.ara_worker_finalize_chunks(:doc)', {'doc': document_id})
             if final['status'] != 'incomplete':
                 print('Chunk publication status: ' + str(final['status']), flush=True)
-                return
+                return final['status'] == 'published'
             lease = rpc(conn, 'SELECT public.ara_worker_reserve_chunk(:doc)', {'doc': document_id})
             if lease['status'] != 'reserved':
                 print('Chunk reservation status: ' + str(lease['status']), flush=True)
-                return
+                return False
             attempt_id = lease['attempt_id']
             body = lease['text']
             if not isinstance(body, str) or not body or len(body) > 12000:
@@ -361,6 +361,7 @@ def extract_one_chunk(document_id):
                         print(f'{field}: {usage[field]}', flush=True)
             final = rpc(conn, 'SELECT public.ara_worker_finalize_chunks(:doc)', {'doc': document_id})
             print('Chunk publication status: ' + str(final['status']), flush=True)
+            return True
     except Exception as exc:
         if attempt_id is not None and not submitted:
             code = error_code(exc)
@@ -387,7 +388,13 @@ def main():
     try:
         pilot = os.environ.get('ARA_CHUNK_PILOT_DOCUMENT', '').strip()
         if pilot.lower() == 'auto':
-            extract_one_chunk(None)
+            batch = os.environ.get('ARA_CHUNK_BATCH_SIZE', '3').strip()
+            if not batch.isdecimal() or not 1 <= int(batch) <= 5:
+                raise ExtractionError('invalid_chunk_batch_size')
+            for iteration in range(int(batch)):
+                print(f'Automatic extraction iteration {iteration + 1}/{batch}', flush=True)
+                if not extract_one_chunk(None):
+                    break
         elif pilot:
             if not pilot.isdecimal() or int(pilot) < 1:
                 raise ExtractionError('invalid_chunk_pilot_document')
