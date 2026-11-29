@@ -322,6 +322,13 @@ def extract_one_chunk(document_id):
     submitted = False
     try:
         with engine.connect() as conn:
+            if document_id is None:
+                selection = rpc(conn, 'SELECT public.ara_worker_next_chunk_document()', {})
+                if selection['status'] != 'ready':
+                    print('Automatic queue status: ' + str(selection['status']), flush=True)
+                    return
+                document_id = selection['document_id']
+                print(f'Automatic queue selected document {document_id}', flush=True)
             final = rpc(conn, 'SELECT public.ara_worker_finalize_chunks(:doc)', {'doc': document_id})
             if final['status'] != 'incomplete':
                 print('Chunk publication status: ' + str(final['status']), flush=True)
@@ -379,7 +386,9 @@ def main():
         parser.error('document_id must be positive')
     try:
         pilot = os.environ.get('ARA_CHUNK_PILOT_DOCUMENT', '').strip()
-        if pilot:
+        if pilot.lower() == 'auto':
+            extract_one_chunk(None)
+        elif pilot:
             if not pilot.isdecimal() or int(pilot) < 1:
                 raise ExtractionError('invalid_chunk_pilot_document')
             extract_one_chunk(int(pilot))
