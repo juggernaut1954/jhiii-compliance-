@@ -1,8 +1,16 @@
-"""Public ARA sales site. No credentials, database connection, or applicant storage."""
+"""Public ARA sales site. Restricted server-side prospect intake; no privileged database key."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from html import escape
 import os
+import json
+import threading
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+INTAKE_LIMIT = threading.BoundedSemaphore(4)
+PUBLIC_ORIGIN = "https://jhiii-ara-sales.onrender.com"
+API_URL = "https://jhlhetediikvheqnhyoj.supabase.co/rest/v1/rpc/ara_capture_prospect"
 
 PILOT = "https://jhiii-ara-institutional-pilot.onrender.com"
 CONTACT = "james@jhiii.com"
@@ -36,7 +44,7 @@ SCRIPT = r"""
  }
  if(calc){calc.addEventListener('submit',e=>{e.preventDefault();calculate();});calculate();}
  const form=document.getElementById('trial-form');
- if(form){form.addEventListener('submit',e=>{
+ if(form){form.addEventListener('submit',async e=>{
    e.preventDefault();
    if(!form.reportValidity())return;
    const f=new FormData(form);
@@ -45,7 +53,30 @@ SCRIPT = r"""
    document.getElementById('draft').value=draft;
    document.getElementById('draft-panel').hidden=false;
    document.getElementById('email-link').href='mailto:'+form.dataset.contact+'?subject='+encodeURIComponent('ARA evaluation inquiry')+'&body='+encodeURIComponent(draft);
-   document.getElementById('draft-panel').scrollIntoView({behavior:'smooth'});
+   const status=document.getElementById('submission-status');
+   const submit=document.getElementById('send-application');
+   if(e.submitter && e.submitter.id==='prepare-email'){
+     status.textContent='Email draft prepared — not submitted.';
+     document.getElementById('draft-panel').scrollIntoView({behavior:'smooth'});
+     return;
+   }
+   if(submit.disabled)return;
+   submit.disabled=true;
+   status.textContent='Submitting application…';
+   try{
+     const payload=Object.fromEntries(f.entries());
+     payload.consent=form.elements.consent.checked;
+     const response=await fetch('/api/application',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     const result=await response.json();
+     if(!response.ok || result.accepted!==true)throw new Error('not confirmed');
+     status.textContent='Application received for review. If you submitted recently, your previous application remains on file. No account or trial has been activated.';
+     document.getElementById('draft-panel').hidden=true;
+     form.reset();
+   }catch(err){
+     status.textContent='Online submission could not be confirmed. You can retry or use the email draft below.';
+     document.getElementById('draft-panel').hidden=false;
+   }finally{submit.disabled=false;}
+   status.scrollIntoView({behavior:'smooth'});
  });}
 })();
 """
@@ -86,8 +117,8 @@ def render_page(slug=None):
 <div class="field"><label for="jurisdiction">Operating country / states</label><input id="jurisdiction" name="jurisdiction" required maxlength="150"></div>
 <div class="field full"><label for="request">Request type</label><select name="request" id="request"><option>30-day controlled evaluation</option><option>Remote product demonstration</option><option>Savings assessment</option></select></div>
 <div class="field full"><label for="goal">Main compliance challenge (no confidential information)</label><textarea name="goal" id="goal" required maxlength="500" rows="3"></textarea></div></div>
-<label class="check"><input type="checkbox" required><span>I understand this is a limited evaluation subject to qualification, not legal advice or a production compliance service. I will not include confidential, personal customer or patient information.</span></label>
-<button class="button" type="submit">Prepare application email</button></form><div id="draft-panel" hidden class="card" aria-live="polite"><h3>Application prepared — not sent</h3><p>Review the draft and open your email app to send it to JH III Compliance. If your email app does not open, copy the draft and send it manually.</p><label for="draft">Application draft</label><textarea id="draft" rows="12" readonly></textarea><div class="actions"><a class="button" id="email-link" href="mailto:{CONTACT}">Open email app</a></div><p class="note">Recipient: {CONTACT}. No application is stored by this website. Sending an email shares your submitted details with JH III Compliance for evaluation follow-up.</p></div><noscript><p>JavaScript is needed for the calculator and application builder. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> to request an evaluation.</p></noscript><p class="note">Current onboarding scope: United States. Other jurisdictions are considered for future development. No confidential data is needed for an initial discussion.</p></div></section>
+<label class="check"><input type="checkbox" name="consent" required><span>I understand this is a limited evaluation subject to qualification, not legal advice or a production compliance service. I will not include confidential, personal customer or patient information. I agree that JH III Compliance may store these business contact and inquiry details to review my request and contact me about it.</span></label><p class="note">To request correction or removal of your application, contact <a href="mailto:{CONTACT}">{CONTACT}</a>. Your application is not a contract or an automatic subscription.</p>
+<div class="actions"><button class="button" id="send-application" type="submit">Submit evaluation application</button><button class="button" id="prepare-email" type="submit">Prepare email instead</button></div></form><p id="submission-status" role="status" aria-live="polite"></p><div id="draft-panel" hidden class="card" aria-live="polite"><h3>Application prepared — not sent</h3><p>Review the draft and open your email app to send it to JH III Compliance. If your email app does not open, copy the draft and send it manually.</p><label for="draft">Application draft</label><textarea id="draft" rows="12" readonly></textarea><div class="actions"><a class="button" id="email-link" href="mailto:{CONTACT}">Open email app</a></div><p class="note">Recipient: {CONTACT}. The email option sends your details only when you send the draft. Direct online submissions are stored for evaluation follow-up.</p></div><noscript><p>JavaScript is needed for the calculator and application builder. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> to request an evaluation.</p></noscript><p class="note">Current onboarding scope: United States. Other jurisdictions are considered for future development. No confidential data is needed for an initial discussion.</p></div></section>
 </main><footer><div class="wrap">JH III Compliance · ARA — Assurance, Risk &amp; Automation<br>Controlled evaluation only. Not legal advice, regulatory certification, or unrestricted production access. <a href="{PILOT}">Authorized institutional login</a>.</div></footer></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
@@ -101,14 +132,64 @@ class Handler(BaseHTTPRequestHandler):
             slug=path.split("/")[-1]
             if slug in INDUSTRIES: return self.respond(200,"text/html; charset=utf-8",render_page(slug))
         return self.respond(404,"text/plain; charset=utf-8","Page not found")
+    def do_POST(self):
+        self.close_connection=True
+        def reply(code,accepted=False):
+            return self.respond(code,"application/json; charset=utf-8",json.dumps({"accepted":accepted}))
+        if urlsplit(self.path).path!="/api/application":
+            return reply(404)
+        if self.headers.get("Origin")!=PUBLIC_ORIGIN or self.headers.get("Content-Type","").split(";")[0].strip().lower()!="application/json":
+            return reply(403)
+        if self.headers.get("Transfer-Encoding"):
+            return reply(400)
+        try:
+            length=int(self.headers.get("Content-Length","0"))
+        except ValueError:
+            return reply(400)
+        if not 0<length<=8192:
+            return reply(413)
+        if not INTAKE_LIMIT.acquire(blocking=False):
+            return reply(503)
+        try:
+            self.connection.settimeout(10)
+            payload=json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload,dict) or payload.get("consent") is not True:
+                return reply(400)
+            mapping={"name":("p_name",2,100),"email":("p_email",5,150),"company":("p_org",2,150),"role":("p_position",2,100),"industry":("p_industry",2,30),"jurisdiction":("p_jurisdiction",2,150),"request":("p_request",2,50),"goal":("p_goal",5,500)}
+            args={"p_consent":True}
+            for field,(param,low,high) in mapping.items():
+                value=payload.get(field)
+                if not isinstance(value,str) or not low<=len(value.strip())<=high:
+                    return reply(400)
+                args[param]=value.strip()
+            token=os.getenv("ARA_INTAKE_TOKEN","")
+            key=os.getenv("SUPABASE_PUBLISHABLE_KEY","")
+            if len(token)!=72 or not key.startswith("sb_publishable_"):
+                return reply(503)
+            args["p_token"]=token
+            request=Request(API_URL,data=json.dumps(args).encode("utf-8"),headers={"apikey":key,"Content-Type":"application/json","Accept":"application/json"},method="POST")
+            with urlopen(request,timeout=12) as response:
+                if response.status!=200 or json.loads(response.read(1024)) is not True:
+                    return reply(502)
+            return reply(200,True)
+        except (ValueError,UnicodeError,TimeoutError):
+            return reply(400)
+        except HTTPError as error:
+            return reply(400 if error.code==400 else 503)
+        except (URLError,OSError):
+            return reply(503)
+        finally:
+            INTAKE_LIMIT.release()
+
     def respond(self,status,ctype,body):
         data=body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type",ctype)
         self.send_header("Content-Length",str(len(data)))
-        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Cache-Control","no-store")
         self.send_header("X-Frame-Options","DENY")
         self.end_headers()
         self.wfile.write(data)
