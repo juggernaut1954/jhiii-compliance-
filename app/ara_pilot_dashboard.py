@@ -715,12 +715,34 @@ if st.session_state.get("ara_lifecycle_entity") == int(entity):
                     st.warning("Older applicability assessments require reassessment. Review surviving duties and record a new source-based assessment; historical assignments remain preserved.")
                 elif status == "relationship_unconfirmed":
                     st.warning("Relationship unconfirmed. Review both official sources before recording a decision.")
+                if status == "withdrawn_error":
+                    st.warning("Prior decision entered in error. Relationship remains unconfirmed; no legal determination is implied.")
+                    st.caption("Withdrawn audit #" + str(signal.get("withdrawn_decision_id")))
+                pair_label = str(signal.get("earlier_citation") or f"Document {earlier}") + " → " + str(signal.get("later_citation") or f"Document {later}")
+                if "compliance_officer" in roles and signal.get("withdrawal_allowed"):
+                    with st.form("withdraw_lifecycle_" + pair):
+                        st.write(f"Withdraw erroneous audit #{signal['decision_id']} — {pair_label}")
+                        withdrawal_reason = st.text_area("Withdrawal justification", max_chars=4000)
+                        withdrawal_confirm = st.checkbox(f"I confirm audit #{signal['decision_id']} for {pair_label} was entered in error.")
+                        withdrawal_submit = st.form_submit_button(f"Withdraw erroneous audit #{signal['decision_id']}")
+                    if withdrawal_submit:
+                        if not withdrawal_confirm or len(withdrawal_reason.strip()) < 20:
+                            st.error("Confirm the exact audit and enter a substantive withdrawal reason.")
+                        else:
+                            withdrawal_id = call("POST", "/rest/v1/rpc/ara_withdraw_lifecycle_decision", token,
+                                                 {"p_entity": int(entity), "p_decision_id": int(signal["decision_id"]), "p_reason": withdrawal_reason.strip()})
+                            if withdrawal_id is not None:
+                                st.session_state["ara_lifecycle_notice"] = "Withdrawal recorded. Audit ID: " + str(withdrawal_id)
+                                st.session_state["ara_lifecycle_notice_entity"] = int(entity)
+                                st.rerun()
                 if "compliance_officer" in roles:
                     with st.form("lifecycle_" + pair, clear_on_submit=True):
+                        st.write("Decision applies to: " + pair_label)
+                        st.caption(f"Source pair: documents {earlier} / {later}")
                         decision = st.selectbox("Lifecycle decision", ["Select a decision", "reassessment_required", "no_material_change"])
                         reason = st.text_area("Source-based justification (at least 20 characters)", max_chars=4000)
-                        confirmed = st.checkbox("I reviewed both official sources and considered effective dates and surviving obligations.")
-                        submitted = st.form_submit_button("Record lifecycle decision")
+                        confirmed = st.checkbox(f"I reviewed both official sources for {pair_label} and considered effective dates and surviving obligations.")
+                        submitted = st.form_submit_button("Record lifecycle decision — " + pair_label)
                     if submitted:
                         if decision == "Select a decision" or not confirmed or len(reason.strip()) < 20:
                             st.error("Select a decision, confirm source review and enter a substantive justification.")
