@@ -301,6 +301,44 @@ if access.get("platform_admin"):
                                 if call("POST","/rest/v1/rpc/ara_void_invoice",token,{"p_invoice":iid,"p_reason":reason.strip()}) is not None:
                                     st.rerun()
     st.divider()
+    st.subheader("Subscription conversion and renewals — TEST ONLY")
+    st.warning("Simulation only. Accepted test terms and simulated receipts never change real institutional access.")
+    if st.button("Load institutions for subscription conversion"):
+        st.session_state["ara_subscription_loaded"] = True
+    if st.session_state.get("ara_subscription_loaded"):
+        subscription_entities = call("POST", "/rest/v1/rpc/ara_license_admin_overview", token, {})
+        if isinstance(subscription_entities, list) and subscription_entities:
+            subscription_labels = {int(x["entity_id"]):str(x["name"]) for x in subscription_entities}
+            subscription_entity = st.selectbox("Subscription institution", list(subscription_labels), format_func=lambda x: f"{x} — {subscription_labels[x]}")
+            with st.form(f"ara_test_term_{subscription_entity}"):
+                invoice = st.number_input("Test subscription invoice ID", min_value=1, step=1)
+                prior = st.number_input("Previous subscription term ID (0 for first term)", min_value=0, step=1)
+                starts = st.date_input("Subscription start date")
+                ends = st.date_input("Subscription end date (exclusive)")
+                grace = st.number_input("Read-only grace days", min_value=0, max_value=14, value=7)
+                confirmed = st.checkbox("I confirm the institution and simulated subscription terms.")
+                propose = st.form_submit_button("Propose test subscription")
+            if propose:
+                if not confirmed or ends <= starts:
+                    st.error("Confirm terms and enter a valid date range.")
+                elif call("POST", "/rest/v1/rpc/ara_propose_test_subscription", token, {"p_entity":subscription_entity,"p_invoice":int(invoice),"p_prior":int(prior) if prior else None,"p_start":starts.isoformat(),"p_end":ends.isoformat(),"p_grace":int(grace)}) is not None:
+                    st.rerun()
+            terms = call("POST", "/rest/v1/rpc/ara_test_subscription_register", token, {"p_entity":subscription_entity})
+            if isinstance(terms,list):
+                st.caption(f"{len(terms)} simulated terms. Actual access shown separately.")
+                for term in terms:
+                    tid = int(term["term_id"])
+                    with st.expander(f"Test subscription #{tid} — {term['test_status']}"):
+                        st.json(term)
+                        if term["test_status"]=="awaiting_simulated_activation":
+                            with st.form(f"ara_test_activation_{tid}"):
+                                ref = st.text_input("Simulated activation authorization reference",max_chars=200)
+                                confirm = st.checkbox("I confirm this is a simulation and not a production license.")
+                                activate = st.form_submit_button("Activate simulated subscription")
+                            if activate and confirm:
+                                if call("POST","/rest/v1/rpc/ara_activate_test_subscription",token,{"p_term":tid,"p_reference":ref.strip()}) is not None:
+                                    st.rerun()
+    st.divider()
     st.subheader("Institution onboarding — restricted evaluation")
     st.caption("Register a prospective US institution. Do not enter confidential records. Registration does not grant a license, user access or commercial approval.")
     with st.form("ara_onboarding_create"):
@@ -412,6 +450,31 @@ if not isinstance(license_info, dict):
 st.caption("License: " + str(license_info.get("state")) + " | Access: " + str(license_info.get("access_mode")))
 if license_info.get("ends_at"):
     st.caption("Trial or pilot ends (UTC): " + str(license_info["ends_at"]))
+if any("compliance_officer" in m.get("roles",[]) for m in memberships if int(m.get("entity_id",0))==int(entity)):
+    st.subheader("Subscription terms — TEST ONLY")
+    st.caption("Review and accept proposed simulated terms. Acceptance does not extend the actual license or authorize payment.")
+    if st.button("Load subscription terms", key=f"ara_client_terms_{entity}"):
+        st.session_state[f"ara_terms_loaded_{entity}"] = True
+    if st.session_state.get(f"ara_terms_loaded_{entity}"):
+        terms = call("POST","/rest/v1/rpc/ara_test_subscription_register",token,{"p_entity":int(entity)})
+        if isinstance(terms,list):
+            if not terms:
+                st.info("No test subscription terms registered.")
+            for term in terms:
+                tid = int(term["term_id"])
+                with st.expander(f"Test term #{tid} — {term['test_status']}"):
+                    st.write("Agreement: " + str(term["agreement_ref"]))
+                    st.write("Term: " + str(term["term_start"]) + " to " + str(term["term_end_exclusive"]) + " (exclusive)")
+                    st.write("Simulated subscription amount (USD): " + str(term["amount"]))
+                    st.write("Actual access mode: " + str(term["actual_access_mode"]))
+                    if term["test_status"]=="awaiting_acceptance":
+                        with st.form(f"ara_accept_test_term_{tid}"):
+                            ref = st.text_input("Authorized simulated acceptance reference",max_chars=200)
+                            confirm = st.checkbox("I accept the selected simulated terms only.")
+                            accept = st.form_submit_button("Accept test subscription terms")
+                        if accept and confirm:
+                            if call("POST","/rest/v1/rpc/ara_accept_test_subscription",token,{"p_term":tid,"p_reference":ref.strip()}) is not None:
+                                st.rerun()
 if license_info.get("access_mode") == "blocked":
     st.warning("Operational access has not been activated. Contact JH III Compliance.")
     st.stop()
