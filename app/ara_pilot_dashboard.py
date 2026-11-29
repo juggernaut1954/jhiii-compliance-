@@ -137,7 +137,7 @@ if st.session_state.get("ara_permission_fingerprint") != permission_fingerprint:
 col_a, col_b, col_c = st.columns(3)
 col_a.metric("Authorized institutions", len(entities))
 col_b.metric("Account type", "Platform admin" if access.get("platform_admin") else "Institutional")
-col_c.metric("Review decisions", "Locked")
+col_c.metric("Review decisions", "Permission checked")
 with st.expander("View my assigned roles"):
     for membership in memberships:
         st.write("Institution", membership.get("entity_id"), "—", ", ".join(membership.get("roles", [])) or "Member")
@@ -657,21 +657,36 @@ if "compliance_officer" in roles:
         candidate_id = st.number_input("Verified candidate ID", min_value=1, step=1)
         legal = st.selectbox("Legal status", ["binding", "proposed", "expired", "superseded", "informational", "uncertain"])
         institutional = st.selectbox("Institution applicability", ["applicable", "not_applicable", "undetermined"])
-        effective = st.date_input("Effective from")
-        recheck = st.date_input("Recheck by")
+        effective = st.date_input("Effective from", value=None, format="YYYY/MM/DD")
+        expiry_kind = st.selectbox("Regulatory end date status", ["Select after checking source", "Known end date", "No stated end date"])
+        expiry = st.date_input("Effective through (required if known)", value=None, format="YYYY/MM/DD")
+        recheck = st.date_input("Recheck by", value=None, format="YYYY/MM/DD")
         source = st.text_input("Official source reference")
         reason = st.text_area("Applicability justification")
         submit = st.form_submit_button("Record applicability")
     if submit:
-        result = call("POST", "/rest/v1/rpc/ara_submit_applicability", token,
-                      {"p_candidate": int(candidate_id), "p_entity": int(entity), "p_legal": legal,
-                       "p_institution": institutional, "p_from": effective.isoformat(), "p_through": None,
-                       "p_recheck": recheck.isoformat(), "p_source": source, "p_reason": reason})
-        if result is not None:
-            st.success("Assessment ID: " + str(result))
+        if not source.strip() or not reason.strip() or recheck is None:
+            st.error("Source, justification and recheck date are required.")
+        elif legal == "binding" and effective is None:
+            st.error("Binding requirements require an effective date.")
+        elif expiry_kind == "Select after checking source":
+            st.error("Confirm whether the official source states an end date.")
+        elif expiry_kind == "Known end date" and (expiry is None or effective is None or expiry < effective):
+            st.error("Enter a valid effective-through date on or after the effective-from date.")
+        elif expiry_kind == "No stated end date" and expiry is not None:
+            st.error("Clear the end date or select Known end date.")
+        else:
+            result = call("POST", "/rest/v1/rpc/ara_submit_applicability", token,
+                          {"p_candidate": int(candidate_id), "p_entity": int(entity), "p_legal": legal,
+                           "p_institution": institutional, "p_from": effective.isoformat() if effective else None,
+                           "p_through": expiry.isoformat() if expiry else None,
+                           "p_recheck": recheck.isoformat(), "p_source": source.strip(), "p_reason": reason.strip()})
+            if result is not None:
+                st.success("Assessment ID: " + str(result))
     with st.form("assignment_mvp"):
         assessment = st.number_input("Applicability assessment ID", min_value=1, step=1)
-        owner = st.text_input("Responsible owner")
+        owner = st.text_input("Responsible owner (person, team or department)", max_chars=100)
+        st.caption("Enter the accountable owner, not the regulatory justification.")
         due = st.date_input("Due date (UTC)")
         basis = st.text_input("Deadline basis")
         occurrence = st.text_input("Occurrence reference")
@@ -689,10 +704,38 @@ st.divider()
 st.subheader("Compliance and risk overview")
 if st.button("Refresh compliance summary"):
     result = call("POST", "/rest/v1/rpc/ara_compliance_summary", token, {"p_entity": int(entity)})
-    if result is not None:
+    if isinstance(result, dict):
+        a, b = st.columns(2)
+        a.metric("Total assignments", result.get("total_assignments", 0))
+        b.metric("Completed", result.get("completed", 0))
+        a.metric("Outstanding", result.get("outstanding", 0))
+        b.metric("Overdue", result.get("overdue", 0))
+        a.metric("Evidence recheck", result.get("evidence_recheck", 0))
+        b.metric("Eligibility recheck", result.get("eligibility_recheck", 0))
+        a.metric("Due within seven days", result.get("due_within_7_days", 0))
+        percent = float(result.get("assignment_completion_percent") or 0)
+        st.progress(max(0.0, min(1.0, percent / 100)), text=f"Assignment completion: {percent:g}%")
+        st.info("Assignment register coverage only. This is not regulatory compliance certification.")
+        with st.expander("Audit data"):
+            st.json(result)
+    elif result is not None:
+        st.warning("Unexpected summary response.")
         st.json(result)
 if st.button("Load risk queue"):
     result = call("POST", "/rest/v1/rpc/ara_risk_queue", token, {"p_entity": int(entity), "p_limit": 50, "p_offset": 0})
-    if result is not None:
+    if isinstance(result, list):
+        if not result:
+            st.info("No flagged assignments in this result. This does not establish regulatory compliance.")
+        for risk in result:
+            with st.container(border=True):
+                st.write("**Assignment #" + str(risk.get("id")) + "**")
+                st.write("Owner: " + str(risk.get("responsible_owner") or "Unknown"))
+                st.write("Due: " + str(risk.get("due_at") or "Unknown"))
+                st.write("Status: " + str(risk.get("completion_status") or "Unknown").replace("_", " "))
+                for item in risk.get("attention_reasons") or []:
+                    st.warning(str(item).replace("_", " ").capitalize())
+        with st.expander("Risk audit data"):
+            st.json(result)
+    elif result is not None:
         st.json(result)
 
