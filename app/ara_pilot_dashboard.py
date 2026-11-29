@@ -221,6 +221,86 @@ if access.get("platform_admin"):
                         with st.expander("Baseline #" + str(rec["baseline_id"]) + " — " + str(rec["baseline_status"])):
                             st.json(rec)
     st.divider()
+    st.subheader("Billing and payment management — TEST ONLY")
+    st.warning("Simulation only. Do not send these records as real invoices or enter actual bank settlement information. No payment processor is connected.")
+    if st.button("Load institutions for test billing"):
+        st.session_state["ara_billing_loaded"] = True
+    if st.session_state.get("ara_billing_loaded"):
+        billing_institutions = call("POST", "/rest/v1/rpc/ara_license_admin_overview", token, {})
+        if isinstance(billing_institutions, list) and billing_institutions:
+            billing_labels = {int(x["entity_id"]):str(x["name"]) for x in billing_institutions}
+            billing_entity = st.selectbox("Billing institution", list(billing_labels), format_func=lambda x: f"{x} — {billing_labels[x]}")
+            with st.form(f"ara_test_invoice_draft_{billing_entity}"):
+                category = st.selectbox("Charge category", ["evaluation","implementation","subscription","performance"])
+                charge = st.text_input("Unique contractual charge reference", max_chars=200)
+                agreement_ref = st.text_input("Agreement reference (fictional)", max_chars=200)
+                amount = st.number_input("Fixed charge (USD); ignored for performance invoices", min_value=0.0, max_value=100000000000.0, value=5000.0)
+                savings_result = st.number_input("Accepted savings result ID (performance only)", min_value=1, step=1)
+                due = st.date_input("Test invoice due date")
+                confirm = st.checkbox("I confirm the selected institution, charge and simulation-only purpose.")
+                draft = st.form_submit_button("Create test invoice draft")
+            if draft:
+                if not confirm or len(charge.strip()) < 3 or len(agreement_ref.strip()) < 3:
+                    st.error("Confirmation and references required.")
+                else:
+                    draft_id = call("POST", "/rest/v1/rpc/ara_draft_invoice", token, {"p_entity":billing_entity,"p_category":category,"p_charge":charge.strip(),"p_agreement":agreement_ref.strip(),"p_amount":None if category=="performance" else round(amount,2),"p_result":int(savings_result) if category=="performance" else None,"p_due":due.isoformat()})
+                    if draft_id is not None:
+                        st.session_state["ara_billing_notice"] = "Test invoice draft #" + str(draft_id) + " recorded."
+                        st.rerun()
+            if st.session_state.get("ara_billing_notice"):
+                st.success(st.session_state.pop("ara_billing_notice"))
+            invoices = call("POST", "/rest/v1/rpc/ara_invoice_register", token, {"p_entity":billing_entity})
+            if isinstance(invoices,list):
+                st.caption(f"{len(invoices)} test invoice record(s); latest 100 only.")
+                issued = [x for x in invoices if x["status"] not in ("draft","voided")]
+                m1,m2,m3 = st.columns(3)
+                m1.metric("Simulated issued amount (shown records)", f"${sum(float(x['amount']) for x in issued):,.2f}")
+                m2.metric("Simulated receipts (shown records)", f"${sum(float(x['recorded_test_receipts']) for x in issued):,.2f}")
+                m3.metric("Simulated receivables (shown records)", f"${sum(float(x['outstanding_test_balance']) for x in issued):,.2f}")
+                for inv in invoices:
+                    iid=int(inv["invoice_id"])
+                    status=inv["status"]
+                    with st.expander(str(inv["invoice_number"]) + " — " + str(inv["category"]) + " — " + status):
+                        st.json({k:v for k,v in inv.items() if k!="receipts"})
+                        if status=="draft":
+                            with st.form(f"ara_test_issue_{iid}"):
+                                ref=st.text_input("Test issue authorization reference", max_chars=200)
+                                confirmed=st.checkbox("I confirm internal simulated issuance only.")
+                                issue=st.form_submit_button("Record simulated issue")
+                            if issue and confirmed:
+                                if call("POST","/rest/v1/rpc/ara_record_invoice_issue",token,{"p_invoice":iid,"p_reference":ref.strip()}) is not None:
+                                    st.rerun()
+                        if status in ("test_issued","test_partial"):
+                            with st.form(f"ara_test_payment_{iid}"):
+                                paid=st.number_input("Simulated receipt amount (USD)",min_value=0.0,max_value=100000000000.0)
+                                ref=st.text_input("Unique fictional settlement reference",max_chars=200)
+                                received=st.date_input("Simulated receipt date")
+                                confirmed=st.checkbox("This is a simulated receipt, not verified funds.")
+                                record=st.form_submit_button("Record simulated receipt")
+                            if record and confirmed:
+                                if call("POST","/rest/v1/rpc/ara_record_invoice_receipt",token,{"p_invoice":iid,"p_amount":round(paid,2),"p_reference":ref.strip(),"p_received":received.isoformat()}) is not None:
+                                    st.rerun()
+                        for receipt in inv.get("receipts",[]):
+                            rid=int(receipt["receipt_id"])
+                            st.json(receipt)
+                            if not receipt.get("reversed"):
+                                with st.form(f"ara_test_reverse_{rid}"):
+                                    ref=st.text_input("Fictional reversal reference",max_chars=200)
+                                    reason=st.text_area("Reversal justification",max_chars=2000)
+                                    confirmed=st.checkbox("I confirm reversal of this simulated receipt.")
+                                    reverse=st.form_submit_button("Reverse simulated receipt")
+                                if reverse and confirmed:
+                                    if call("POST","/rest/v1/rpc/ara_reverse_invoice_receipt",token,{"p_receipt":rid,"p_reference":ref.strip(),"p_reason":reason.strip()}) is not None:
+                                        st.rerun()
+                        if status!="voided" and float(inv["recorded_test_receipts"])==0:
+                            with st.form(f"ara_test_void_{iid}"):
+                                reason=st.text_area("Void justification",max_chars=2000)
+                                confirmed=st.checkbox("I confirm voiding this test invoice.")
+                                void=st.form_submit_button("Void test invoice")
+                            if void and confirmed:
+                                if call("POST","/rest/v1/rpc/ara_void_invoice",token,{"p_invoice":iid,"p_reason":reason.strip()}) is not None:
+                                    st.rerun()
+    st.divider()
     st.subheader("Institution onboarding — restricted evaluation")
     st.caption("Register a prospective US institution. Do not enter confidential records. Registration does not grant a license, user access or commercial approval.")
     with st.form("ara_onboarding_create"):
@@ -1099,6 +1179,21 @@ if isinstance(context, dict):
         elif not context.get("correction_allowed"):
             st.info("Independent reopening is required before correcting this completed assignment.")
 st.divider()
+if "compliance_officer" in roles:
+    st.subheader("Institution billing register — TEST ONLY")
+    st.caption("Simulated issued invoices only. These are not payable invoices or verified payment records.")
+    if st.button("Load institutional test invoices",key=f"ara_client_billing_{entity}"):
+        invoices=call("POST","/rest/v1/rpc/ara_invoice_register",token,{"p_entity":int(entity)})
+        if isinstance(invoices,list):
+            if not invoices:
+                st.info("No issued test invoices for this institution.")
+            for inv in invoices:
+                with st.expander(str(inv["invoice_number"]) + " — " + str(inv["category"])):
+                    st.write("Status: " + str(inv["status"]))
+                    st.write("Test amount (USD): " + str(inv["amount"]))
+                    st.write("Test outstanding balance (USD): " + str(inv["outstanding_test_balance"]))
+                    st.caption("Due date: " + str(inv["due_date"]) + " | Agreement: " + str(inv["agreement_ref"]))
+    st.divider()
 st.subheader("Institution savings and performance-fee register")
 st.caption("Fictional evaluation data only. Recorded acceptance and review references are not independently validated signatures or payment authorizations.")
 if st.button("Load savings register", key=f"ara_savings_register_{entity}"):
@@ -1120,7 +1215,7 @@ if st.session_state.get(f"ara_savings_register_loaded_{entity}"):
                 st.caption("Agreement: " + str(rec["agreement_ref"]) + " | Evidence: " + str(rec["evidence_ref"]))
                 st.write("Measurement status: " + str(rec["measurement_status"]))
                 if rec.get("calculated_performance_fee") is not None:
-                    st.metric("Calculated performance fee (USD; not invoiced)", f"${float(rec['calculated_performance_fee']):,.2f}")
+                    st.metric("Calculated performance fee (USD; not a real invoice)", f"${float(rec['calculated_performance_fee']):,.2f}")
                 if license_info.get("access_mode") == "operational":
                     if "compliance_officer" in roles and rec["baseline_status"] == "proposed":
                         with st.form(f"ara_accept_baseline_{bid}"):
