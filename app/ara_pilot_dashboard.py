@@ -155,6 +155,38 @@ with st.expander("View my assigned roles"):
 
 if access.get("platform_admin"):
     st.divider()
+    st.subheader("Institution onboarding — restricted evaluation")
+    st.caption("Register a prospective US institution. Do not enter confidential records. Registration does not grant a license, user access or commercial approval.")
+    with st.form("ara_onboarding_create"):
+        legal_name = st.text_input("Legal institution name", max_chars=150)
+        sector = st.selectbox("Industry", ["BANKING", "MANUFACTURING", "MINING", "INSURANCE", "HEALTHCARE", "ENERGY"])
+        activities = st.text_area("Business activities and scope", max_chars=2000)
+        jurisdictions = st.multiselect("US operating states / DC", "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
+        team = st.number_input("Compliance team size", min_value=0, max_value=100000, value=0)
+        cost_known = st.checkbox("Annual compliance expenditure estimate available")
+        annual_cost = st.number_input("Estimated annual compliance expenditure (USD)", min_value=0.0, max_value=100000000000.0, step=1000.0)
+        regulators = st.text_area("Known regulators and jurisdiction notes", max_chars=2000)
+        onboarding_ref = st.text_input("Commercial discovery / authorization reference", max_chars=200)
+        confirmed = st.checkbox("I confirm this registration is authorized and contains no confidential records.")
+        create = st.form_submit_button("Register institution — pending payment")
+    if create:
+        if not confirmed or len(legal_name.strip()) < 3 or len(activities.strip()) < 10 or not jurisdictions or len(onboarding_ref.strip()) < 3:
+            st.error("Complete required details and confirm authorization.")
+        else:
+            new_id = call("POST", "/rest/v1/rpc/ara_create_onboarding", token,
+                          {"p_name": legal_name.strip(), "p_industry": sector, "p_activities": activities.strip(),
+                           "p_states": jurisdictions, "p_team": int(team), "p_cost": float(annual_cost) if cost_known else None,
+                           "p_regulators": regulators.strip(), "p_reference": onboarding_ref.strip()})
+            if new_id is not None:
+                st.success("Institution registered: " + str(new_id) + ". Pending payment; no access granted.")
+    if st.button("Load onboarding register"):
+        profiles = call("POST", "/rest/v1/rpc/ara_onboarding_overview", token, {})
+        if isinstance(profiles, list):
+            st.caption(str(len(profiles)) + " onboarding profile(s)")
+            for profile in profiles:
+                with st.expander(str(profile["name"]) + " — " + str(profile["industry"])):
+                    st.json(profile)
+    st.divider()
     st.subheader("Industry modules — regulatory source catalog")
     st.caption("Reference catalog only. Sources are not connected to live ingestion through this catalog. Module coverage and commercial readiness require separate validation.")
     if st.button("Load industry modules", key="ara_load_industry_modules"):
@@ -699,185 +731,206 @@ else:
     st.info("Obligation completion decisions require an authorized independent reviewer.")
 
 st.divider()
-st.subheader("Automatic extraction queue")
-st.caption("Final rules are prioritized; published documents are skipped. Scheduled invocations process bounded batches (up to three segments by default), subject to the shared daily processing limit.")
-if st.button("Load extraction queue"):
-    queue = call("POST", "/rest/v1/rpc/ara_chunk_queue_overview", token, {"p_entity": int(entity)})
-    if isinstance(queue, dict):
-        a, b, c = st.columns(3)
-        a.metric("Documents", queue.get("documents", 0))
-        b.metric("Published", queue.get("published", 0))
-        c.metric("Intervention required", queue.get("manual_retry_required", 0))
-        total = int(queue.get("segments_total") or 0)
-        done = int(queue.get("segments_completed") or 0)
-        if total:
-            st.progress(min(1.0, done / total), text=f"{done} / {total} source segments processed")
-        st.caption("Publication creates review candidates, not verified legal obligations.")
-        for item in queue.get("documents_detail") or []:
-            with st.expander(str(item.get("document_number") or "Source") + " — " + str(item.get("queue_status") or "unknown").replace("_", " ")):
-                st.write(str(item.get("title") or "Unknown source"))
-                st.write(f"{item.get('completed_chunks', 0)} / {item.get('total_chunks', 0)} segments completed")
-                st.caption("Document type: " + str(item.get("document_type") or "Unknown"))
-                if item.get("queue_status") == "manual_retry_required":
-                    st.warning("Retry limit exhausted. Authorized technical intervention is required; other documents remain eligible for processing.")
-    elif queue is not None:
-        st.error("Unexpected extraction queue response.")
-st.divider()
-st.subheader("Regulatory extraction coverage")
-st.warning("Assignment completion is not regulatory compliance certification. Successful AI extraction is not proof of completeness.")
-if st.button("Load extraction coverage review"):
-    coverage = call("POST", "/rest/v1/rpc/ara_extraction_coverage_queue", token, {"p_entity": int(entity), "p_limit": 100})
-    if isinstance(coverage, list):
-        st.caption(f"{len(coverage)} source documents returned (maximum 100); this is not a count of all applicable laws.")
-        a, b, c = st.columns(3)
-        a.metric("Not processed", sum(x.get("coverage_status") == "not_processed" for x in coverage))
-        b.metric("Unsuccessful extraction", sum(x.get("coverage_status") == "extraction_not_successful" for x in coverage))
-        c.metric("Possible coverage gaps", sum(x.get("coverage_status") == "possible_coverage_gap" for x in coverage))
-        st.caption("Markers such as must, shall, required to and may not are heuristic review leads, not a legal obligation count. Rejected candidates do not count toward source coverage.")
-        for item in coverage:
-            status = str(item.get("coverage_status") or "unknown")
-            with st.expander(str(item.get("citation") or item.get("document_number") or "Source") + " — " + status.replace("_", " ")):
-                st.write(str(item.get("title") or "Unknown source"))
-                st.caption(f"Document #{item.get('document_id')} | latest run #{item.get('run_id') or 'none'} | {item.get('source_characters')} source characters")
-                url = str(item.get("official_url") or "")
-                if url.startswith("https://"):
-                    st.link_button("Official source " + str(item["document_id"]), url)
-                st.write(f"Latest-run candidates: {item.get('candidate_count', 0)} | verified: {item.get('verified_count', 0)} | pending: {item.get('pending_count', 0)} | rejected: {item.get('rejected_count', 0)}")
-                if item.get("uncovered_marker_count") is not None:
-                    st.write(f"Uncovered language markers: {item['uncovered_marker_count']} / {item['obligation_marker_count']}")
-                if item.get("invalid_quote_count"):
-                    st.error(f"Source quotation or offset mismatches: {item['invalid_quote_count']}")
-                if item.get("error_code"):
-                    st.caption("Extraction error code: " + str(item["error_code"]))
-                for example in item.get("uncovered_examples") or []:
-                    st.caption(f"Uncovered marker at source offset {example.get('offset')}")
-                    st.text(str(example.get("context") or ""))
-                st.info("Full-source review required. No completeness certification is issued.")
-    elif coverage is not None:
-        st.error("Unexpected extraction coverage response.")
-st.divider()
-st.subheader("Regulatory lifecycle review")
-st.caption("Review potential regulatory changes within the selected institution. A detected relationship is not a legal supersession determination.")
-if st.button("Load regulatory lifecycle signals"):
-    st.session_state["ara_lifecycle_entity"] = int(entity)
-if st.session_state.get("ara_lifecycle_entity") == int(entity):
-    if st.session_state.get("ara_lifecycle_notice_entity") == int(entity):
-        st.success(st.session_state.pop("ara_lifecycle_notice", "Lifecycle decision recorded."))
-        st.session_state.pop("ara_lifecycle_notice_entity", None)
-    signals = call("POST", "/rest/v1/rpc/ara_institution_lifecycle_queue", token, {"p_entity": int(entity), "p_limit": 50})
-    if isinstance(signals, list):
-        if not signals:
-            st.info("No matching lifecycle signals returned. This does not establish completeness.")
-        for signal in signals:
-            earlier = int(signal["earlier_document_id"])
-            later = int(signal["later_document_id"])
-            pair = f"{int(entity)}_{earlier}_{later}"
-            with st.container(border=True):
-                st.write("**Potential regulatory change**")
-                st.write("Earlier: " + str(signal.get("earlier_title") or "Unknown"))
-                st.caption(str(signal.get("earlier_citation") or "No citation") + " | " + str(signal.get("earlier_publication_date") or "Unknown date"))
-                st.write("Later: " + str(signal.get("later_title") or "Unknown"))
-                st.caption(str(signal.get("later_citation") or "No citation") + " | " + str(signal.get("later_publication_date") or "Unknown date"))
-                st.write("Later effective date: " + str(signal.get("later_effective_date") or "Not supplied"))
-                st.write("Detection basis: " + str(signal.get("signal_basis") or "Unknown").replace("_", " "))
-                st.write("Earlier verified candidates: " + str(signal.get("earlier_verified_candidates", 0)))
-                st.write("Earlier assignments in this institution: " + str(signal.get("earlier_authorized_assignments", 0)))
-                for label, key in [("Earlier official source", "earlier_url"), ("Later official source", "later_url")]:
-                    url = str(signal.get(key) or "")
+st.subheader("Industry-screened regulatory candidates")
+st.caption("Potential agency matches only. Not a complete regulatory inventory or an applicability determination. Unmatched documents require separate review.")
+if license_info.get("access_mode") == "operational":
+    if st.button("Load industry-screened candidates", key=f"ara_scoped_queue_{entity}"):
+        scoped = call("POST", "/rest/v1/rpc/ara_scoped_candidate_queue", token, {"p_entity": int(entity), "p_limit": 100})
+        if isinstance(scoped, list):
+            st.caption(f"{len(scoped)} potential matches returned (maximum 100)")
+            if not scoped:
+                st.info("No classified matches in the current inventory; this does not indicate absence of legal obligations.")
+            for candidate in scoped:
+                with st.expander(str(candidate.get("title") or "Candidate") + " — #" + str(candidate.get("id"))):
+                    st.write(str(candidate.get("review_status")))
+                    st.write(str(candidate.get("citation") or "Citation not supplied"))
+                    source = str(candidate.get("official_url") or "")
+                    if source.startswith("https://"):
+                        st.link_button("View source", source)
+                    st.write(str(candidate.get("evidence_quote") or "")[:12000])
+else:
+    st.info("Active operational license required for regulatory intelligence.")
+if license_info.get("state") == "internal_pilot" and license_info.get("access_mode") == "operational":
+    st.divider()
+    st.subheader("Automatic extraction queue")
+    st.caption("Final rules are prioritized; published documents are skipped. Scheduled invocations process bounded batches (up to three segments by default), subject to the shared daily processing limit.")
+    if st.button("Load extraction queue"):
+        queue = call("POST", "/rest/v1/rpc/ara_chunk_queue_overview", token, {"p_entity": int(entity)})
+        if isinstance(queue, dict):
+            a, b, c = st.columns(3)
+            a.metric("Documents", queue.get("documents", 0))
+            b.metric("Published", queue.get("published", 0))
+            c.metric("Intervention required", queue.get("manual_retry_required", 0))
+            total = int(queue.get("segments_total") or 0)
+            done = int(queue.get("segments_completed") or 0)
+            if total:
+                st.progress(min(1.0, done / total), text=f"{done} / {total} source segments processed")
+            st.caption("Publication creates review candidates, not verified legal obligations.")
+            for item in queue.get("documents_detail") or []:
+                with st.expander(str(item.get("document_number") or "Source") + " — " + str(item.get("queue_status") or "unknown").replace("_", " ")):
+                    st.write(str(item.get("title") or "Unknown source"))
+                    st.write(f"{item.get('completed_chunks', 0)} / {item.get('total_chunks', 0)} segments completed")
+                    st.caption("Document type: " + str(item.get("document_type") or "Unknown"))
+                    if item.get("queue_status") == "manual_retry_required":
+                        st.warning("Retry limit exhausted. Authorized technical intervention is required; other documents remain eligible for processing.")
+        elif queue is not None:
+            st.error("Unexpected extraction queue response.")
+    st.divider()
+    st.subheader("Regulatory extraction coverage")
+    st.warning("Assignment completion is not regulatory compliance certification. Successful AI extraction is not proof of completeness.")
+    if st.button("Load extraction coverage review"):
+        coverage = call("POST", "/rest/v1/rpc/ara_extraction_coverage_queue", token, {"p_entity": int(entity), "p_limit": 100})
+        if isinstance(coverage, list):
+            st.caption(f"{len(coverage)} source documents returned (maximum 100); this is not a count of all applicable laws.")
+            a, b, c = st.columns(3)
+            a.metric("Not processed", sum(x.get("coverage_status") == "not_processed" for x in coverage))
+            b.metric("Unsuccessful extraction", sum(x.get("coverage_status") == "extraction_not_successful" for x in coverage))
+            c.metric("Possible coverage gaps", sum(x.get("coverage_status") == "possible_coverage_gap" for x in coverage))
+            st.caption("Markers such as must, shall, required to and may not are heuristic review leads, not a legal obligation count. Rejected candidates do not count toward source coverage.")
+            for item in coverage:
+                status = str(item.get("coverage_status") or "unknown")
+                with st.expander(str(item.get("citation") or item.get("document_number") or "Source") + " — " + status.replace("_", " ")):
+                    st.write(str(item.get("title") or "Unknown source"))
+                    st.caption(f"Document #{item.get('document_id')} | latest run #{item.get('run_id') or 'none'} | {item.get('source_characters')} source characters")
+                    url = str(item.get("official_url") or "")
                     if url.startswith("https://"):
-                        st.link_button(f"{label} ({earlier} / {later})", url)
-                status = str(signal.get("status") or "relationship_unconfirmed")
-                st.write("Current decision: " + status.replace("_", " "))
-                if signal.get("decision_id") is not None:
-                    st.caption("Audit decision #" + str(signal["decision_id"]) + " | " + str(signal.get("decided_at") or ""))
-                    st.write(str(signal.get("decision_reason") or ""))
-                if status == "reassessment_required":
-                    st.warning("Older applicability assessments require reassessment. Review surviving duties and record a new source-based assessment; historical assignments remain preserved.")
-                elif status == "relationship_unconfirmed":
-                    st.warning("Relationship unconfirmed. Review both official sources before recording a decision.")
-                if status == "withdrawn_error":
-                    st.warning("Prior decision entered in error. Relationship remains unconfirmed; no legal determination is implied.")
-                    st.caption("Withdrawn audit #" + str(signal.get("withdrawn_decision_id")))
-                pair_label = str(signal.get("earlier_citation") or f"Document {earlier}") + " → " + str(signal.get("later_citation") or f"Document {later}")
-                if "compliance_officer" in roles and signal.get("withdrawal_allowed"):
-                    with st.form("withdraw_lifecycle_" + pair):
-                        st.write(f"Withdraw erroneous audit #{signal['decision_id']} — {pair_label}")
-                        withdrawal_reason = st.text_area("Withdrawal justification", max_chars=4000)
-                        withdrawal_confirm = st.checkbox(f"I confirm audit #{signal['decision_id']} for {pair_label} was entered in error.")
-                        withdrawal_submit = st.form_submit_button(f"Withdraw erroneous audit #{signal['decision_id']}")
-                    if withdrawal_submit:
-                        if not withdrawal_confirm or len(withdrawal_reason.strip()) < 20:
-                            st.error("Confirm the exact audit and enter a substantive withdrawal reason.")
-                        else:
-                            withdrawal_id = call("POST", "/rest/v1/rpc/ara_withdraw_lifecycle_decision", token,
-                                                 {"p_entity": int(entity), "p_decision_id": int(signal["decision_id"]), "p_reason": withdrawal_reason.strip()})
-                            if withdrawal_id is not None:
-                                st.session_state["ara_lifecycle_notice"] = "Withdrawal recorded. Audit ID: " + str(withdrawal_id)
-                                st.session_state["ara_lifecycle_notice_entity"] = int(entity)
-                                st.rerun()
-                if "compliance_officer" in roles:
-                    with st.form("lifecycle_" + pair, clear_on_submit=True):
-                        st.write("Decision applies to: " + pair_label)
-                        st.caption(f"Source pair: documents {earlier} / {later}")
-                        decision = st.selectbox("Lifecycle decision", ["Select a decision", "reassessment_required", "no_material_change"])
-                        reason = st.text_area("Source-based justification (at least 20 characters)", max_chars=4000)
-                        confirmed = st.checkbox(f"I reviewed both official sources for {pair_label} and considered effective dates and surviving obligations.")
-                        submitted = st.form_submit_button("Record lifecycle decision — " + pair_label)
-                    if submitted:
-                        if decision == "Select a decision" or not confirmed or len(reason.strip()) < 20:
-                            st.error("Select a decision, confirm source review and enter a substantive justification.")
-                        else:
-                            result = call("POST", "/rest/v1/rpc/ara_record_lifecycle_decision", token,
-                                          {"p_entity": int(entity), "p_earlier": earlier, "p_later": later,
-                                           "p_decision": decision, "p_reason": reason.strip()})
-                            if result is not None:
-                                st.session_state["ara_lifecycle_notice"] = "Lifecycle decision recorded. Audit ID: " + str(result)
-                                st.session_state["ara_lifecycle_notice_entity"] = int(entity)
-                                st.rerun()
-    elif signals is not None:
-        st.error("Unexpected lifecycle queue response.")
-st.divider()
-st.subheader("Pending regulatory candidate reviews")
-if st.button("Load pending queue", type="primary"):
-    queue = call("POST", "/rest/v1/rpc/ara_pending_review_queue", token, {"p_limit": 25})
-    if queue is not None:
-        st.session_state["ara_queue"] = queue
-if "ara_queue" in st.session_state:
-    queue = st.session_state["ara_queue"]
-    st.caption(f"{len(queue)} pending regulatory candidate(s) returned")
-    if not queue:
-        st.info("No pending regulatory candidates.")
-    for candidate in queue:
-        title = str(candidate.get("title") or "Regulatory candidate")
-        with st.container(border=True):
-            st.markdown(f"### {escape(title)}")
-            a, b, d = st.columns(3)
-            a.caption("Citation")
-            a.write(str(candidate.get("citation") or "Not supplied"))
-            b.caption("Review status")
-            b.write(str(candidate.get("review_status") or "Unknown").title())
-            d.caption("Effective date")
-            d.write(str(candidate.get("effective_date") or "Not supplied"))
-            source = str(candidate.get("official_url") or "")
-            if source.startswith("https://"):
-                st.link_button("View official source", source)
-            with st.expander("Extracted source evidence"):
-                st.write(str(candidate.get("evidence_quote") or "No evidence excerpt")[:12000])
-            st.caption(f"Candidate ID: {candidate.get('id', '—')} · Human verification required")
-        with st.form("candidate_review_" + str(candidate["id"])):
-            status = st.selectbox("Regulatory decision", ["verified", "rejected"])
-            notes = st.text_area("Review justification")
-            confirm = st.checkbox("I checked the official source")
-            submit = st.form_submit_button("Record regulatory decision")
-        if submit:
-            if not confirm or not notes.strip():
-                st.error("Source confirmation and justification required.")
-            else:
-                result = call("POST", "/rest/v1/rpc/ara_submit_candidate_review", token,
-                              {"p_id": int(candidate["id"]), "p_status": status, "p_notes": notes.strip()})
-                if result is not None:
-                    st.success("Decision recorded. Reload the queue.")
-                    st.session_state.pop("ara_queue", None)
+                        st.link_button("Official source " + str(item["document_id"]), url)
+                    st.write(f"Latest-run candidates: {item.get('candidate_count', 0)} | verified: {item.get('verified_count', 0)} | pending: {item.get('pending_count', 0)} | rejected: {item.get('rejected_count', 0)}")
+                    if item.get("uncovered_marker_count") is not None:
+                        st.write(f"Uncovered language markers: {item['uncovered_marker_count']} / {item['obligation_marker_count']}")
+                    if item.get("invalid_quote_count"):
+                        st.error(f"Source quotation or offset mismatches: {item['invalid_quote_count']}")
+                    if item.get("error_code"):
+                        st.caption("Extraction error code: " + str(item["error_code"]))
+                    for example in item.get("uncovered_examples") or []:
+                        st.caption(f"Uncovered marker at source offset {example.get('offset')}")
+                        st.text(str(example.get("context") or ""))
+                    st.info("Full-source review required. No completeness certification is issued.")
+        elif coverage is not None:
+            st.error("Unexpected extraction coverage response.")
+    st.divider()
+    st.subheader("Regulatory lifecycle review")
+    st.caption("Review potential regulatory changes within the selected institution. A detected relationship is not a legal supersession determination.")
+    if st.button("Load regulatory lifecycle signals"):
+        st.session_state["ara_lifecycle_entity"] = int(entity)
+    if st.session_state.get("ara_lifecycle_entity") == int(entity):
+        if st.session_state.get("ara_lifecycle_notice_entity") == int(entity):
+            st.success(st.session_state.pop("ara_lifecycle_notice", "Lifecycle decision recorded."))
+            st.session_state.pop("ara_lifecycle_notice_entity", None)
+        signals = call("POST", "/rest/v1/rpc/ara_institution_lifecycle_queue", token, {"p_entity": int(entity), "p_limit": 50})
+        if isinstance(signals, list):
+            if not signals:
+                st.info("No matching lifecycle signals returned. This does not establish completeness.")
+            for signal in signals:
+                earlier = int(signal["earlier_document_id"])
+                later = int(signal["later_document_id"])
+                pair = f"{int(entity)}_{earlier}_{later}"
+                with st.container(border=True):
+                    st.write("**Potential regulatory change**")
+                    st.write("Earlier: " + str(signal.get("earlier_title") or "Unknown"))
+                    st.caption(str(signal.get("earlier_citation") or "No citation") + " | " + str(signal.get("earlier_publication_date") or "Unknown date"))
+                    st.write("Later: " + str(signal.get("later_title") or "Unknown"))
+                    st.caption(str(signal.get("later_citation") or "No citation") + " | " + str(signal.get("later_publication_date") or "Unknown date"))
+                    st.write("Later effective date: " + str(signal.get("later_effective_date") or "Not supplied"))
+                    st.write("Detection basis: " + str(signal.get("signal_basis") or "Unknown").replace("_", " "))
+                    st.write("Earlier verified candidates: " + str(signal.get("earlier_verified_candidates", 0)))
+                    st.write("Earlier assignments in this institution: " + str(signal.get("earlier_authorized_assignments", 0)))
+                    for label, key in [("Earlier official source", "earlier_url"), ("Later official source", "later_url")]:
+                        url = str(signal.get(key) or "")
+                        if url.startswith("https://"):
+                            st.link_button(f"{label} ({earlier} / {later})", url)
+                    status = str(signal.get("status") or "relationship_unconfirmed")
+                    st.write("Current decision: " + status.replace("_", " "))
+                    if signal.get("decision_id") is not None:
+                        st.caption("Audit decision #" + str(signal["decision_id"]) + " | " + str(signal.get("decided_at") or ""))
+                        st.write(str(signal.get("decision_reason") or ""))
+                    if status == "reassessment_required":
+                        st.warning("Older applicability assessments require reassessment. Review surviving duties and record a new source-based assessment; historical assignments remain preserved.")
+                    elif status == "relationship_unconfirmed":
+                        st.warning("Relationship unconfirmed. Review both official sources before recording a decision.")
+                    if status == "withdrawn_error":
+                        st.warning("Prior decision entered in error. Relationship remains unconfirmed; no legal determination is implied.")
+                        st.caption("Withdrawn audit #" + str(signal.get("withdrawn_decision_id")))
+                    pair_label = str(signal.get("earlier_citation") or f"Document {earlier}") + " → " + str(signal.get("later_citation") or f"Document {later}")
+                    if "compliance_officer" in roles and signal.get("withdrawal_allowed"):
+                        with st.form("withdraw_lifecycle_" + pair):
+                            st.write(f"Withdraw erroneous audit #{signal['decision_id']} — {pair_label}")
+                            withdrawal_reason = st.text_area("Withdrawal justification", max_chars=4000)
+                            withdrawal_confirm = st.checkbox(f"I confirm audit #{signal['decision_id']} for {pair_label} was entered in error.")
+                            withdrawal_submit = st.form_submit_button(f"Withdraw erroneous audit #{signal['decision_id']}")
+                        if withdrawal_submit:
+                            if not withdrawal_confirm or len(withdrawal_reason.strip()) < 20:
+                                st.error("Confirm the exact audit and enter a substantive withdrawal reason.")
+                            else:
+                                withdrawal_id = call("POST", "/rest/v1/rpc/ara_withdraw_lifecycle_decision", token,
+                                                     {"p_entity": int(entity), "p_decision_id": int(signal["decision_id"]), "p_reason": withdrawal_reason.strip()})
+                                if withdrawal_id is not None:
+                                    st.session_state["ara_lifecycle_notice"] = "Withdrawal recorded. Audit ID: " + str(withdrawal_id)
+                                    st.session_state["ara_lifecycle_notice_entity"] = int(entity)
+                                    st.rerun()
+                    if "compliance_officer" in roles:
+                        with st.form("lifecycle_" + pair, clear_on_submit=True):
+                            st.write("Decision applies to: " + pair_label)
+                            st.caption(f"Source pair: documents {earlier} / {later}")
+                            decision = st.selectbox("Lifecycle decision", ["Select a decision", "reassessment_required", "no_material_change"])
+                            reason = st.text_area("Source-based justification (at least 20 characters)", max_chars=4000)
+                            confirmed = st.checkbox(f"I reviewed both official sources for {pair_label} and considered effective dates and surviving obligations.")
+                            submitted = st.form_submit_button("Record lifecycle decision — " + pair_label)
+                        if submitted:
+                            if decision == "Select a decision" or not confirmed or len(reason.strip()) < 20:
+                                st.error("Select a decision, confirm source review and enter a substantive justification.")
+                            else:
+                                result = call("POST", "/rest/v1/rpc/ara_record_lifecycle_decision", token,
+                                              {"p_entity": int(entity), "p_earlier": earlier, "p_later": later,
+                                               "p_decision": decision, "p_reason": reason.strip()})
+                                if result is not None:
+                                    st.session_state["ara_lifecycle_notice"] = "Lifecycle decision recorded. Audit ID: " + str(result)
+                                    st.session_state["ara_lifecycle_notice_entity"] = int(entity)
+                                    st.rerun()
+        elif signals is not None:
+            st.error("Unexpected lifecycle queue response.")
+    st.divider()
+    st.subheader("Pending regulatory candidate reviews")
+    if st.button("Load pending queue", type="primary"):
+        queue = call("POST", "/rest/v1/rpc/ara_pending_review_queue", token, {"p_limit": 25})
+        if queue is not None:
+            st.session_state["ara_queue"] = queue
+    if "ara_queue" in st.session_state:
+        queue = st.session_state["ara_queue"]
+        st.caption(f"{len(queue)} pending regulatory candidate(s) returned")
+        if not queue:
+            st.info("No pending regulatory candidates.")
+        for candidate in queue:
+            title = str(candidate.get("title") or "Regulatory candidate")
+            with st.container(border=True):
+                st.markdown(f"### {escape(title)}")
+                a, b, d = st.columns(3)
+                a.caption("Citation")
+                a.write(str(candidate.get("citation") or "Not supplied"))
+                b.caption("Review status")
+                b.write(str(candidate.get("review_status") or "Unknown").title())
+                d.caption("Effective date")
+                d.write(str(candidate.get("effective_date") or "Not supplied"))
+                source = str(candidate.get("official_url") or "")
+                if source.startswith("https://"):
+                    st.link_button("View official source", source)
+                with st.expander("Extracted source evidence"):
+                    st.write(str(candidate.get("evidence_quote") or "No evidence excerpt")[:12000])
+                st.caption(f"Candidate ID: {candidate.get('id', '—')} · Human verification required")
+            with st.form("candidate_review_" + str(candidate["id"])):
+                status = st.selectbox("Regulatory decision", ["verified", "rejected"])
+                notes = st.text_area("Review justification")
+                confirm = st.checkbox("I checked the official source")
+                submit = st.form_submit_button("Record regulatory decision")
+            if submit:
+                if not confirm or not notes.strip():
+                    st.error("Source confirmation and justification required.")
+                else:
+                    result = call("POST", "/rest/v1/rpc/ara_submit_candidate_review", token,
+                                  {"p_id": int(candidate["id"]), "p_status": status, "p_notes": notes.strip()})
+                    if result is not None:
+                        st.success("Decision recorded. Reload the queue.")
+                        st.session_state.pop("ara_queue", None)
 
 st.divider()
 st.subheader("Applicability and obligation assignment")
