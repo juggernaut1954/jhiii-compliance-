@@ -155,6 +155,26 @@ with st.expander("View my assigned roles"):
 
 if access.get("platform_admin"):
     st.divider()
+    st.subheader("Industry modules — regulatory source catalog")
+    st.caption("Reference catalog only. Sources are not connected to live ingestion through this catalog. Module coverage and commercial readiness require separate validation.")
+    if st.button("Load industry modules", key="ara_load_industry_modules"):
+        st.session_state["ara_industry_catalog_loaded"] = True
+    if st.session_state.get("ara_industry_catalog_loaded"):
+        modules = call("POST", "/rest/v1/rpc/ara_industry_catalog_overview", token, {})
+        if isinstance(modules, list):
+            st.metric("Industry modules", len(modules))
+            for module in modules:
+                with st.expander(str(module["name"]) + " — " + str(len(module.get("sources", []))) + " reference sources"):
+                    st.write("Validation: " + str(module["validation_stage"]).replace("_", " "))
+                    st.write("Commercial approval: " + ("Approved" if module.get("approved_for_commercial_use") else "Not approved"))
+                    st.caption(str(module.get("scope_note", "")))
+                    for source in module.get("sources", []):
+                        st.write(str(source["name"]))
+                        st.caption(str(source["jurisdiction"]) + " | " + str(source["type"]).replace("_", " ") + " | Catalog monitoring: " + ("Active" if source.get("catalog_active") else "Inactive"))
+                        st.write(str(source["url"]))
+        elif modules is not None:
+            st.error("Unexpected industry catalog response.")
+    st.divider()
     st.subheader("Platform administration — evaluation licenses")
     st.caption("Authorized administrators only. Evaluation access is limited to fictional or non-sensitive test data. Commercial references are manually recorded, not payment confirmations.")
     if st.button("Load institution licenses"):
