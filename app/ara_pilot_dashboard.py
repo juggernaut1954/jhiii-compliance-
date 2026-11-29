@@ -817,6 +817,56 @@ else:
     st.info("Applicability and assignment require the compliance officer role.")
 
 st.divider()
+st.subheader("Audited assignment corrections")
+st.caption("Original assignment records are preserved. Owner changes and earlier deadlines require written justification. Deadline extensions are not supported by this workflow.")
+correction_assignment = st.number_input("Assignment ID for correction history", min_value=1, step=1, key=f"ara_correction_id_{entity}")
+if st.button("Load assignment correction history"):
+    context = call("POST", "/rest/v1/rpc/ara_assignment_correction_context", token,
+                   {"p_assignment": int(correction_assignment)})
+    if isinstance(context, dict) and context.get("assignment", {}).get("entity_id") == int(entity):
+        st.session_state["ara_correction_context"] = context
+    else:
+        st.session_state.pop("ara_correction_context", None)
+context = st.session_state.get("ara_correction_context")
+if isinstance(context, dict):
+    current = context.get("assignment", {})
+    if current.get("entity_id") == int(entity) and current.get("id") == int(correction_assignment):
+        st.write("Current responsible owner: " + str(current.get("responsible_owner") or "Unknown"))
+        st.write("Current deadline: " + str(current.get("due_at") or "Unknown"))
+        st.write("Deadline basis: " + str(current.get("deadline_basis") or "Unknown"))
+        with st.expander("Original assignment and correction audit history"):
+            st.json({"original": context.get("original"), "corrections": context.get("history", [])})
+        if "compliance_officer" in roles and context.get("correction_allowed"):
+            revision = int(context.get("revision") or 0)
+            form_key = f"ara_correction_{entity}_{correction_assignment}_{revision}"
+            old_owner = str(current.get("responsible_owner") or "")
+            with st.form(form_key):
+                new_owner = st.text_input("Corrected responsible owner", value=old_owner if len(old_owner)<=100 else "", max_chars=100)
+                change_date = st.checkbox("Correct deadline to an earlier UTC date")
+                new_date = st.date_input("Earlier deadline date (only if checked)", value=None, format="YYYY/MM/DD")
+                new_basis = st.text_input("Corrected deadline basis (only if changing date)", max_chars=1000)
+                justification = st.text_area("Correction justification", max_chars=4000)
+                confirmed = st.checkbox("I confirm this correction and its permanent audit record.")
+                corrected = st.form_submit_button("Record assignment correction")
+            if corrected:
+                if not confirmed or not new_owner.strip() or len(justification.strip())<20:
+                    st.error("Owner, confirmation and at least 20 characters of justification are required.")
+                elif change_date and (new_date is None or not new_basis.strip()):
+                    st.error("Provide an earlier deadline and its source-based basis.")
+                else:
+                    due_value = new_date.isoformat()+"T23:59:59Z" if change_date else current["due_at"]
+                    result = call("POST", "/rest/v1/rpc/ara_correct_assignment", token,
+                                  {"p_assignment": int(correction_assignment), "p_expected_revision": revision,
+                                   "p_owner": new_owner.strip(), "p_due": due_value,
+                                   "p_basis": new_basis.strip() if change_date else current["deadline_basis"],
+                                   "p_reason": justification.strip()})
+                    if result is not None:
+                        st.success("Correction recorded. Audit ID: " + str(result))
+                        st.session_state.pop("ara_correction_context", None)
+                        st.info("Reload correction history to see updated values.")
+        elif not context.get("correction_allowed"):
+            st.info("Independent reopening is required before correcting this completed assignment.")
+st.divider()
 st.subheader("Compliance and risk overview")
 if st.button("Refresh compliance summary"):
     result = call("POST", "/rest/v1/rpc/ara_compliance_summary", token, {"p_entity": int(entity)})
