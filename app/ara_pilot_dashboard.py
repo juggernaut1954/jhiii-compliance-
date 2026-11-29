@@ -609,15 +609,23 @@ else:
 
 st.divider()
 st.subheader("Regulatory lifecycle review")
-st.caption("Potential relationships detected from stored source documents. A match does not establish legal supersession or change existing obligations.")
+st.caption("Review potential regulatory changes within the selected institution. A detected relationship is not a legal supersession determination.")
 if st.button("Load regulatory lifecycle signals"):
-    signals = call("POST", "/rest/v1/rpc/ara_lifecycle_review_queue", token, {"p_limit": 50})
+    st.session_state["ara_lifecycle_entity"] = int(entity)
+if st.session_state.get("ara_lifecycle_entity") == int(entity):
+    if st.session_state.get("ara_lifecycle_notice_entity") == int(entity):
+        st.success(st.session_state.pop("ara_lifecycle_notice", "Lifecycle decision recorded."))
+        st.session_state.pop("ara_lifecycle_notice_entity", None)
+    signals = call("POST", "/rest/v1/rpc/ara_institution_lifecycle_queue", token, {"p_entity": int(entity), "p_limit": 50})
     if isinstance(signals, list):
         if not signals:
             st.info("No matching lifecycle signals returned. This does not establish completeness.")
         for signal in signals:
+            earlier = int(signal["earlier_document_id"])
+            later = int(signal["later_document_id"])
+            pair = f"{int(entity)}_{earlier}_{later}"
             with st.container(border=True):
-                st.write("**Potential regulatory change — human review required**")
+                st.write("**Potential regulatory change**")
                 st.write("Earlier: " + str(signal.get("earlier_title") or "Unknown"))
                 st.caption(str(signal.get("earlier_citation") or "No citation") + " | " + str(signal.get("earlier_publication_date") or "Unknown date"))
                 st.write("Later: " + str(signal.get("later_title") or "Unknown"))
@@ -625,12 +633,37 @@ if st.button("Load regulatory lifecycle signals"):
                 st.write("Later effective date: " + str(signal.get("later_effective_date") or "Not supplied"))
                 st.write("Detection basis: " + str(signal.get("signal_basis") or "Unknown").replace("_", " "))
                 st.write("Earlier verified candidates: " + str(signal.get("earlier_verified_candidates", 0)))
-                st.write("Earlier assignments in your authorized institutions: " + str(signal.get("earlier_authorized_assignments", 0)))
+                st.write("Earlier assignments in this institution: " + str(signal.get("earlier_authorized_assignments", 0)))
                 for label, key in [("Earlier official source", "earlier_url"), ("Later official source", "later_url")]:
                     url = str(signal.get(key) or "")
                     if url.startswith("https://"):
-                        st.link_button(label, url)
-                st.warning("Relationship unconfirmed. Review both sources before changing applicability.")
+                        st.link_button(f"{label} ({earlier} / {later})", url)
+                status = str(signal.get("status") or "relationship_unconfirmed")
+                st.write("Current decision: " + status.replace("_", " "))
+                if signal.get("decision_id") is not None:
+                    st.caption("Audit decision #" + str(signal["decision_id"]) + " | " + str(signal.get("decided_at") or ""))
+                    st.write(str(signal.get("decision_reason") or ""))
+                if status == "reassessment_required":
+                    st.warning("Older applicability assessments require reassessment. Review surviving duties and record a new source-based assessment; historical assignments remain preserved.")
+                elif status == "relationship_unconfirmed":
+                    st.warning("Relationship unconfirmed. Review both official sources before recording a decision.")
+                if "compliance_officer" in roles:
+                    with st.form("lifecycle_" + pair, clear_on_submit=True):
+                        decision = st.selectbox("Lifecycle decision", ["Select a decision", "reassessment_required", "no_material_change"])
+                        reason = st.text_area("Source-based justification (at least 20 characters)", max_chars=4000)
+                        confirmed = st.checkbox("I reviewed both official sources and considered effective dates and surviving obligations.")
+                        submitted = st.form_submit_button("Record lifecycle decision")
+                    if submitted:
+                        if decision == "Select a decision" or not confirmed or len(reason.strip()) < 20:
+                            st.error("Select a decision, confirm source review and enter a substantive justification.")
+                        else:
+                            result = call("POST", "/rest/v1/rpc/ara_record_lifecycle_decision", token,
+                                          {"p_entity": int(entity), "p_earlier": earlier, "p_later": later,
+                                           "p_decision": decision, "p_reason": reason.strip()})
+                            if result is not None:
+                                st.session_state["ara_lifecycle_notice"] = "Lifecycle decision recorded. Audit ID: " + str(result)
+                                st.session_state["ara_lifecycle_notice_entity"] = int(entity)
+                                st.rerun()
     elif signals is not None:
         st.error("Unexpected lifecycle queue response.")
 st.divider()
