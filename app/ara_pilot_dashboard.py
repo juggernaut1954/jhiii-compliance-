@@ -155,6 +155,72 @@ with st.expander("View my assigned roles"):
 
 if access.get("platform_admin"):
     st.divider()
+    st.subheader("ARA savings calculator — illustrative sales estimate")
+    st.caption("Estimates are not verified cash savings, contractual terms or invoices. Enter non-sensitive aggregate figures only.")
+    with st.form("ara_savings_estimator"):
+        staff = st.number_input("Relevant employees", min_value=0, max_value=100000, value=8)
+        hours = st.number_input("Relevant hours per employee per week", min_value=0.0, max_value=80.0, value=10.0)
+        hourly = st.number_input("Fully loaded hourly cost (USD)", min_value=0.0, max_value=10000.0, value=75.0)
+        weeks = st.number_input("Working weeks per year", min_value=1, max_value=52, value=48)
+        reduction = st.slider("Estimated time reduction (%)", 0, 100, 40)
+        cash = st.number_input("Separately estimated annual cash savings (USD)", min_value=0.0, max_value=100000000000.0, value=0.0)
+        extra = st.number_input("Other annual implementation-related cash costs (USD)", min_value=0.0, max_value=100000000000.0, value=0.0)
+        annual_subscription = st.number_input("Annual subscription (USD)", min_value=0.0, max_value=100000000000.0, value=36000.0)
+        implementation = st.number_input("Implementation fee (USD)", min_value=0.0, max_value=100000000000.0, value=10000.0)
+        rate = st.number_input("Proposed performance fee (%)", min_value=0.0, max_value=100.0, value=15.0)
+        estimate = st.form_submit_button("Calculate illustrative savings")
+    if estimate:
+        recovered = staff * hours * weeks * reduction / 100
+        productivity = recovered * hourly
+        net = cash - extra - annual_subscription - implementation
+        fee = max(net, 0) * rate / 100
+        c1,c2 = st.columns(2)
+        c1.metric("Estimated annual hours recovered", f"{recovered:,.0f}")
+        c2.metric("Productivity capacity value (not cash)", f"${productivity:,.2f}")
+        c1.metric("Estimated net cash benefit before performance fee", f"${net:,.2f}")
+        c2.metric("Illustrative performance fee", f"${fee:,.2f}")
+        st.metric("Customer net cash benefit after all modeled fees", f"${net-fee:,.2f}")
+        st.caption("Do not add productivity capacity to cash savings. Avoid double counting; all actual fees require accepted evidence and contractual terms.")
+    st.divider()
+    st.subheader("Propose contractual savings baseline")
+    st.caption("Use only fictional evaluation figures. Allocate subscription and implementation costs once to the measured period. Record the agreed comparable cost methodology and contract references.")
+    if st.button("Load institutions for savings proposals"):
+        st.session_state["ara_savings_institutions_loaded"] = True
+    if st.session_state.get("ara_savings_institutions_loaded"):
+        commercial_institutions = call("POST", "/rest/v1/rpc/ara_license_admin_overview", token, {})
+        if isinstance(commercial_institutions, list) and commercial_institutions:
+            savings_labels = {int(x["entity_id"]):str(x["name"]) for x in commercial_institutions}
+            savings_entity = st.selectbox("Institution for savings agreement", list(savings_labels), format_func=lambda x: f"{x} — {savings_labels[x]}")
+            with st.form("ara_propose_baseline"):
+                start = st.date_input("Measurement period begins")
+                end = st.date_input("Measurement period ends")
+                base_cash = st.number_input("Agreed comparable baseline cash cost (USD)", min_value=0.0, max_value=100000000000.0)
+                sub_cost = st.number_input("Allocated subscription cost (USD)", min_value=0.0, max_value=100000000000.0)
+                impl_cost = st.number_input("Allocated implementation cost (USD)", min_value=0.0, max_value=100000000000.0)
+                fee_pct = st.number_input("Contractual performance fee (%)", min_value=0.0, max_value=100.0, value=15.0)
+                baseline_scope = st.text_area("Comparable period, workflows, normalization and cost scope", max_chars=2000)
+                baseline_evidence = st.text_input("Baseline supporting evidence reference", max_chars=200)
+                agreement = st.text_input("Signed agreement / methodology reference", max_chars=200)
+                confirm_baseline = st.checkbox("I confirm the institution and proposed terms; no invoice is generated.")
+                propose = st.form_submit_button("Record proposed baseline")
+            if propose:
+                if not confirm_baseline or len(baseline_scope.strip()) < 20 or len(baseline_evidence.strip()) < 3 or len(agreement.strip()) < 3 or end < start:
+                    st.error("Confirm the proposal and supply valid terms, references and dates.")
+                else:
+                    bid = call("POST", "/rest/v1/rpc/ara_propose_savings_baseline", token,
+                               {"p_entity":savings_entity,"p_start":start.isoformat(),"p_end":end.isoformat(),
+                                "p_cash":round(base_cash,2),"p_subscription":round(sub_cost,2),"p_implementation":round(impl_cost,2),"p_rate":round(fee_pct,2),
+                                "p_scope":baseline_scope.strip(),"p_evidence":baseline_evidence.strip(),"p_agreement":agreement.strip()})
+                    if bid is not None:
+                        st.success("Proposed baseline #" + str(bid) + " — awaiting institutional acceptance.")
+            if st.button("Load institution savings register", key="ara_admin_savings_register"):
+                records = call("POST", "/rest/v1/rpc/ara_savings_register", token, {"p_entity":savings_entity})
+                if isinstance(records,list):
+                    st.caption(str(len(records)) + " baseline(s)")
+                    for rec in records:
+                        with st.expander("Baseline #" + str(rec["baseline_id"]) + " — " + str(rec["baseline_status"])):
+                            st.json(rec)
+    st.divider()
     st.subheader("Institution onboarding — restricted evaluation")
     st.caption("Register a prospective US institution. Do not enter confidential records. Registration does not grant a license, user access or commercial approval.")
     with st.form("ara_onboarding_create"):
@@ -1032,6 +1098,69 @@ if isinstance(context, dict):
                         st.info("Reload correction history to see updated values.")
         elif not context.get("correction_allowed"):
             st.info("Independent reopening is required before correcting this completed assignment.")
+st.divider()
+st.subheader("Institution savings and performance-fee register")
+st.caption("Fictional evaluation data only. Recorded acceptance and review references are not independently validated signatures or payment authorizations.")
+if st.button("Load savings register", key=f"ara_savings_register_{entity}"):
+    st.session_state[f"ara_savings_register_loaded_{entity}"] = True
+if st.session_state.get(f"ara_savings_register_loaded_{entity}"):
+    savings_records = call("POST", "/rest/v1/rpc/ara_savings_register", token, {"p_entity":int(entity)})
+    if isinstance(savings_records,list):
+        if not savings_records:
+            st.info("No savings baselines registered for this institution.")
+        for rec in savings_records:
+            bid = int(rec["baseline_id"])
+            with st.container(border=True):
+                st.write("**Baseline #" + str(bid) + "** — " + str(rec["baseline_status"]))
+                st.caption(str(rec["period_start"]) + " to " + str(rec["period_end"]))
+                st.write("Scope: " + str(rec["scope"]))
+                st.write("Baseline cash cost (USD): " + str(rec["baseline_cash_cost"]))
+                st.write("Subscription / implementation costs (USD): " + str(rec["subscription_cost"]) + " / " + str(rec["implementation_cost"]))
+                st.write("Performance fee rate: " + str(rec["performance_rate"]) + "%")
+                st.caption("Agreement: " + str(rec["agreement_ref"]) + " | Evidence: " + str(rec["evidence_ref"]))
+                st.write("Measurement status: " + str(rec["measurement_status"]))
+                if rec.get("calculated_performance_fee") is not None:
+                    st.metric("Calculated performance fee (USD; not invoiced)", f"${float(rec['calculated_performance_fee']):,.2f}")
+                if license_info.get("access_mode") == "operational":
+                    if "compliance_officer" in roles and rec["baseline_status"] == "proposed":
+                        with st.form(f"ara_accept_baseline_{bid}"):
+                            ref = st.text_input("Institution's authorized acceptance reference")
+                            confirm = st.checkbox("I confirm the baseline and agreed cost allocation.")
+                            accept = st.form_submit_button("Accept baseline")
+                        if accept:
+                            if not confirm or len(ref.strip()) < 3:
+                                st.error("Acceptance and reference required.")
+                            elif call("POST", "/rest/v1/rpc/ara_accept_savings_baseline", token, {"p_baseline":bid,"p_reference":ref.strip()}) is not None:
+                                st.rerun()
+                    if "compliance_officer" in roles and rec["baseline_status"] == "accepted" and rec["measurement_status"] == "not_submitted":
+                        with st.form(f"ara_submit_savings_{bid}"):
+                            actual = st.number_input("Actual comparable cash cost (USD)", min_value=0.0, max_value=100000000000.0)
+                            excluded = st.number_input("Savings attributable to other factors (USD)", min_value=0.0, max_value=100000000000.0)
+                            additional = st.number_input("Additional costs not already counted (USD)", min_value=0.0, max_value=100000000000.0)
+                            recovered_hours = st.number_input("Recovered employee hours (not billable cash)", min_value=0.0, max_value=1000000000.0)
+                            evref = st.text_input("Measurement evidence reference")
+                            note = st.text_area("Comparable scope and attribution methodology", max_chars=2000)
+                            submit_measurement = st.form_submit_button("Submit closed-period measurement")
+                        if submit_measurement:
+                            if len(evref.strip()) < 3 or len(note.strip()) < 20:
+                                st.error("Evidence reference and substantive methodology required.")
+                            elif call("POST", "/rest/v1/rpc/ara_submit_savings_result", token,
+                                {"p_baseline":bid,"p_actual":round(actual,2),"p_exclusion":round(excluded,2),"p_additional":round(additional,2),
+                                 "p_hours":round(recovered_hours,2),"p_evidence":evref.strip(),"p_note":note.strip()}) is not None:
+                                st.rerun()
+                    if "independent_reviewer" in roles and rec["measurement_status"] == "pending_review":
+                        with st.form(f"ara_review_savings_{bid}"):
+                            review_decision = st.selectbox("Measurement review", ["Select decision","accepted","rejected"])
+                            review_reference = st.text_input("Independent evidence review reference")
+                            review_reason = st.text_area("Independent review justification", max_chars=2000)
+                            submit_review = st.form_submit_button("Record independent savings review")
+                        if submit_review:
+                            if review_decision == "Select decision" or len(review_reference.strip()) < 3 or len(review_reason.strip()) < 20:
+                                st.error("Decision, reference and justification required.")
+                            elif call("POST", "/rest/v1/rpc/ara_review_savings_result", token, {"p_result":int(rec["result_id"]),"p_decision":review_decision,"p_reference":review_reference.strip(),"p_reason":review_reason.strip()}) is not None:
+                                st.rerun()
+                with st.expander("Savings calculation and audit references"):
+                    st.json(rec)
 st.divider()
 st.subheader("Compliance and risk overview")
 if st.button("Refresh compliance summary"):
