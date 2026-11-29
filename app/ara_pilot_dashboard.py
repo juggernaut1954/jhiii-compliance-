@@ -608,6 +608,32 @@ else:
     st.info("Obligation completion decisions require an authorized independent reviewer.")
 
 st.divider()
+st.subheader("Regulatory lifecycle review")
+st.caption("Potential relationships detected from stored source documents. A match does not establish legal supersession or change existing obligations.")
+if st.button("Load regulatory lifecycle signals"):
+    signals = call("POST", "/rest/v1/rpc/ara_lifecycle_review_queue", token, {"p_limit": 50})
+    if isinstance(signals, list):
+        if not signals:
+            st.info("No matching lifecycle signals returned. This does not establish completeness.")
+        for signal in signals:
+            with st.container(border=True):
+                st.write("**Potential regulatory change — human review required**")
+                st.write("Earlier: " + str(signal.get("earlier_title") or "Unknown"))
+                st.caption(str(signal.get("earlier_citation") or "No citation") + " | " + str(signal.get("earlier_publication_date") or "Unknown date"))
+                st.write("Later: " + str(signal.get("later_title") or "Unknown"))
+                st.caption(str(signal.get("later_citation") or "No citation") + " | " + str(signal.get("later_publication_date") or "Unknown date"))
+                st.write("Later effective date: " + str(signal.get("later_effective_date") or "Not supplied"))
+                st.write("Detection basis: " + str(signal.get("signal_basis") or "Unknown").replace("_", " "))
+                st.write("Earlier verified candidates: " + str(signal.get("earlier_verified_candidates", 0)))
+                st.write("Earlier assignments in your authorized institutions: " + str(signal.get("earlier_authorized_assignments", 0)))
+                for label, key in [("Earlier official source", "earlier_url"), ("Later official source", "later_url")]:
+                    url = str(signal.get(key) or "")
+                    if url.startswith("https://"):
+                        st.link_button(label, url)
+                st.warning("Relationship unconfirmed. Review both sources before changing applicability.")
+    elif signals is not None:
+        st.error("Unexpected lifecycle queue response.")
+st.divider()
 st.subheader("Pending regulatory candidate reviews")
 if st.button("Load pending queue", type="primary"):
     queue = call("POST", "/rest/v1/rpc/ara_pending_review_queue", token, {"p_limit": 25})
