@@ -379,6 +379,104 @@ def extract_one_chunk(document_id):
         engine.dispose()
 
 
+
+def run_concurrency_probe():
+    """Rollback-only two-session probes against the existing fictional assignment 6."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    url = os.environ['DATABASE_URL']
+    for prefix in ('postgres://', 'postgresql://'):
+        if url.startswith(prefix):
+            url = 'postgresql+psycopg://' + url[len(prefix):]
+            break
+    engine = create_engine(url, poolclass=NullPool, hide_parameters=True,
+                           connect_args={'sslmode': 'require', 'connect_timeout': 10})
+    assignment = 6
+    def prepare(conn, role):
+        uid = conn.execute(text("SELECT user_id::text FROM ara_private.institution_roles WHERE entity_id=3 AND role_name=:role LIMIT 1"), {'role': role}).scalar_one()
+        pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        conn.execute(text("SET LOCAL statement_timeout = '15s'"))
+        conn.execute(text("SELECT set_config('request.jwt.claim.sub', :uid, true)"), {'uid': uid})
+        conn.execute(text("SET LOCAL ROLE authenticated"))
+        return pid
+    def submit(conn, suffix):
+        return conn.execute(text("SELECT public.ara_submit_assignment_evidence(:assignment,:ref,:description)"),
+                            {'assignment': assignment, 'ref': 'ROLLBACK-CONCURRENT-RELEASE-'+suffix,
+                             'description': 'Fictional concurrency test; transaction rolled back.'}).scalar_one()
+    def correct(conn):
+        context = conn.execute(text("SELECT public.ara_assignment_correction_context(:assignment)"), {'assignment': assignment}).scalar_one()
+        current = context['assignment']
+        return conn.execute(text("SELECT public.ara_correct_assignment(:assignment,:rev,:owner,CAST(:due AS timestamptz),:basis,:reason)"),
+                            {'assignment': assignment,'rev': context['revision'],'owner': 'Synthetic concurrency probe team',
+                             'due': current['due_at'],'basis': current['deadline_basis'],
+                             'reason':'Fictional rollback-only concurrent correction test.'}).scalar_one()
+    def complete(conn):
+        return conn.execute(text("SELECT public.ara_decide_assignment(:assignment,'completed','Fictional rollback-only completion probe',NULL)"), {'assignment': assignment}).scalar_one()
+    def probe(label, first_role, first, second_role, second, expect_denied=False):
+        ready = threading.Event()
+        state = {}
+        def contender():
+            with engine.connect() as c2:
+                tx2 = c2.begin()
+                try:
+                    state['pid'] = prepare(c2, second_role)
+                    ready.set()
+                    second(c2)
+                    return 'succeeded'
+                except Exception as exc:
+                    original = getattr(exc, 'orig', exc)
+                    msg = getattr(getattr(original, 'diag', None), 'message_primary', '')
+                    if expect_denied and msg == 'Current independently accepted evidence required':
+                        return 'denied_missing_evidence'
+                    raise
+                finally:
+                    tx2.rollback()
+                    ready.set()
+        with engine.connect() as c1:
+            tx1 = c1.begin()
+            try:
+                pid1 = prepare(c1, first_role)
+                first(c1)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    f = pool.submit(contender)
+                    try:
+                        if not ready.wait(8) or 'pid' not in state or state['pid'] == pid1:
+                            raise ExtractionError('distinct_sessions_not_confirmed')
+                        blocked = False
+                        for _ in range(30):
+                            blockers = c1.execute(text("SELECT pg_blocking_pids(:pid)"), {'pid': state['pid']}).scalar_one()
+                            if pid1 in blockers:
+                                blocked = True
+                                break
+                            if f.done():
+                                break
+                            time.sleep(0.15)
+                        if not blocked:
+                            raise ExtractionError('concurrent_row_lock_not_observed')
+                    finally:
+                        tx1.rollback()
+                    outcome = f.result(timeout=20)
+                    expected = 'denied_missing_evidence' if expect_denied else 'succeeded'
+                    if outcome != expected:
+                        raise ExtractionError('unexpected_concurrency_outcome')
+                    print(f'CONCURRENCY PASS: {label}; distinct backends; blocking observed; {outcome}; both transactions rolled back', flush=True)
+            finally:
+                if tx1.is_active:
+                    tx1.rollback()
+    try:
+        with engine.connect() as conn:
+            fixture = conn.execute(text("SELECT entity_id,completion_status FROM ara_private.assignment_completion_status WHERE id=6")).mappings().one()
+            if fixture['entity_id'] != 3 or fixture['completion_status'] != 'open':
+                raise ExtractionError('fictional_fixture_not_open')
+        probe('evidence versus correction','evidence_contributor',lambda c:submit(c,'A'),'compliance_officer',correct)
+        probe('correction versus evidence','compliance_officer',correct,'evidence_contributor',lambda c:submit(c,'B'))
+        probe('evidence versus unsupported completion','evidence_contributor',lambda c:submit(c,'C'),'compliance_officer',complete,True)
+        print('CONCURRENCY SUITE PASS: 3/3', flush=True)
+    finally:
+        engine.dispose()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('document_id', type=int)
@@ -387,7 +485,9 @@ def main():
         parser.error('document_id must be positive')
     try:
         pilot = os.environ.get('ARA_CHUNK_PILOT_DOCUMENT', '').strip()
-        if pilot.lower() == 'auto':
+        if pilot.lower() == 'concurrency_probe':
+            run_concurrency_probe()
+        elif pilot.lower() == 'auto':
             batch = os.environ.get('ARA_CHUNK_BATCH_SIZE', '3').strip()
             if not batch.isdecimal() or not 1 <= int(batch) <= 5:
                 raise ExtractionError('invalid_chunk_batch_size')
