@@ -72,6 +72,9 @@ st.title("JH III | ARA Compliance")
 st.caption("Institutional test environment · Human decisions required · Not a compliance certification")
 
 if st.sidebar.button("Sign out"):
+    for k in list(st.session_state.keys()):
+        if k.startswith("ara_"):
+            del st.session_state[k]
     st.session_state.pop("ara_token", None)
     st.session_state.pop("ara_access", None)
     st.session_state.pop("ara_refresh", None)
@@ -632,4 +635,64 @@ if "ara_queue" in st.session_state:
             with st.expander("Extracted source evidence"):
                 st.write(str(candidate.get("evidence_quote") or "No evidence excerpt")[:12000])
             st.caption(f"Candidate ID: {candidate.get('id', '—')} · Human verification required")
-st.info("Review decisions are intentionally disabled in this first integration build until live-user authorization and audit tests pass.")
+        with st.form("candidate_review_" + str(candidate["id"])):
+            status = st.selectbox("Regulatory decision", ["verified", "rejected"])
+            notes = st.text_area("Review justification")
+            confirm = st.checkbox("I checked the official source")
+            submit = st.form_submit_button("Record regulatory decision")
+        if submit:
+            if not confirm or not notes.strip():
+                st.error("Source confirmation and justification required.")
+            else:
+                result = call("POST", "/rest/v1/rpc/ara_submit_candidate_review", token,
+                              {"p_id": int(candidate["id"]), "p_status": status, "p_notes": notes.strip()})
+                if result is not None:
+                    st.success("Decision recorded. Reload the queue.")
+                    st.session_state.pop("ara_queue", None)
+
+st.divider()
+st.subheader("Applicability and obligation assignment")
+if "compliance_officer" in roles:
+    with st.form("applicability_mvp"):
+        candidate_id = st.number_input("Verified candidate ID", min_value=1, step=1)
+        legal = st.selectbox("Legal status", ["binding", "proposed", "expired", "superseded", "informational", "uncertain"])
+        institutional = st.selectbox("Institution applicability", ["applicable", "not_applicable", "undetermined"])
+        effective = st.date_input("Effective from")
+        recheck = st.date_input("Recheck by")
+        source = st.text_input("Official source reference")
+        reason = st.text_area("Applicability justification")
+        submit = st.form_submit_button("Record applicability")
+    if submit:
+        result = call("POST", "/rest/v1/rpc/ara_submit_applicability", token,
+                      {"p_candidate": int(candidate_id), "p_entity": int(entity), "p_legal": legal,
+                       "p_institution": institutional, "p_from": effective.isoformat(), "p_through": None,
+                       "p_recheck": recheck.isoformat(), "p_source": source, "p_reason": reason})
+        if result is not None:
+            st.success("Assessment ID: " + str(result))
+    with st.form("assignment_mvp"):
+        assessment = st.number_input("Applicability assessment ID", min_value=1, step=1)
+        owner = st.text_input("Responsible owner")
+        due = st.date_input("Due date (UTC)")
+        basis = st.text_input("Deadline basis")
+        occurrence = st.text_input("Occurrence reference")
+        submit = st.form_submit_button("Assign obligation")
+    if submit:
+        result = call("POST", "/rest/v1/rpc/ara_assign_obligation", token,
+                      {"p_assessment": int(assessment), "p_owner": owner,
+                       "p_due": due.isoformat()+"T23:59:59Z", "p_basis": basis, "p_occurrence": occurrence})
+        if result is not None:
+            st.success("Assignment ID: " + str(result))
+else:
+    st.info("Applicability and assignment require the compliance officer role.")
+
+st.divider()
+st.subheader("Compliance and risk overview")
+if st.button("Refresh compliance summary"):
+    result = call("POST", "/rest/v1/rpc/ara_compliance_summary", token, {"p_entity": int(entity)})
+    if result is not None:
+        st.json(result)
+if st.button("Load risk queue"):
+    result = call("POST", "/rest/v1/rpc/ara_risk_queue", token, {"p_entity": int(entity), "p_limit": 50, "p_offset": 0})
+    if result is not None:
+        st.json(result)
+
