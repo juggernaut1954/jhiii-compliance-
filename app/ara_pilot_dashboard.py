@@ -608,6 +608,30 @@ else:
     st.info("Obligation completion decisions require an authorized independent reviewer.")
 
 st.divider()
+st.subheader("Automatic extraction queue")
+st.caption("Final rules are prioritized; published documents are skipped. Each scheduled invocation processes at most one source segment.")
+if st.button("Load extraction queue"):
+    queue = call("POST", "/rest/v1/rpc/ara_chunk_queue_overview", token, {"p_entity": int(entity)})
+    if isinstance(queue, dict):
+        a, b, c = st.columns(3)
+        a.metric("Documents", queue.get("documents", 0))
+        b.metric("Published", queue.get("published", 0))
+        c.metric("Intervention required", queue.get("manual_retry_required", 0))
+        total = int(queue.get("segments_total") or 0)
+        done = int(queue.get("segments_completed") or 0)
+        if total:
+            st.progress(min(1.0, done / total), text=f"{done} / {total} source segments processed")
+        st.caption("Publication creates review candidates, not verified legal obligations.")
+        for item in queue.get("documents_detail") or []:
+            with st.expander(str(item.get("document_number") or "Source") + " — " + str(item.get("queue_status") or "unknown").replace("_", " ")):
+                st.write(str(item.get("title") or "Unknown source"))
+                st.write(f"{item.get('completed_chunks', 0)} / {item.get('total_chunks', 0)} segments completed")
+                st.caption("Document type: " + str(item.get("document_type") or "Unknown"))
+                if item.get("queue_status") == "manual_retry_required":
+                    st.warning("Retry limit exhausted. Authorized technical intervention is required; other documents remain eligible for processing.")
+    elif queue is not None:
+        st.error("Unexpected extraction queue response.")
+st.divider()
 st.subheader("Regulatory extraction coverage")
 st.warning("Assignment completion is not regulatory compliance certification. Successful AI extraction is not proof of completeness.")
 if st.button("Load extraction coverage review"):
