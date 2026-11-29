@@ -608,6 +608,39 @@ else:
     st.info("Obligation completion decisions require an authorized independent reviewer.")
 
 st.divider()
+st.subheader("Regulatory extraction coverage")
+st.warning("Assignment completion is not regulatory compliance certification. Successful AI extraction is not proof of completeness.")
+if st.button("Load extraction coverage review"):
+    coverage = call("POST", "/rest/v1/rpc/ara_extraction_coverage_queue", token, {"p_entity": int(entity), "p_limit": 100})
+    if isinstance(coverage, list):
+        st.caption(f"{len(coverage)} source documents returned (maximum 100); this is not a count of all applicable laws.")
+        a, b, c = st.columns(3)
+        a.metric("Not processed", sum(x.get("coverage_status") == "not_processed" for x in coverage))
+        b.metric("Unsuccessful extraction", sum(x.get("coverage_status") == "extraction_not_successful" for x in coverage))
+        c.metric("Possible coverage gaps", sum(x.get("coverage_status") == "possible_coverage_gap" for x in coverage))
+        st.caption("Markers such as must, shall, required to and may not are heuristic review leads, not a legal obligation count. Rejected candidates do not count toward source coverage.")
+        for item in coverage:
+            status = str(item.get("coverage_status") or "unknown")
+            with st.expander(str(item.get("citation") or item.get("document_number") or "Source") + " — " + status.replace("_", " ")):
+                st.write(str(item.get("title") or "Unknown source"))
+                st.caption(f"Document #{item.get('document_id')} | latest run #{item.get('run_id') or 'none'} | {item.get('source_characters')} source characters")
+                url = str(item.get("official_url") or "")
+                if url.startswith("https://"):
+                    st.link_button("Official source " + str(item["document_id"]), url)
+                st.write(f"Latest-run candidates: {item.get('candidate_count', 0)} | verified: {item.get('verified_count', 0)} | pending: {item.get('pending_count', 0)} | rejected: {item.get('rejected_count', 0)}")
+                if item.get("uncovered_marker_count") is not None:
+                    st.write(f"Uncovered language markers: {item['uncovered_marker_count']} / {item['obligation_marker_count']}")
+                if item.get("invalid_quote_count"):
+                    st.error(f"Source quotation or offset mismatches: {item['invalid_quote_count']}")
+                if item.get("error_code"):
+                    st.caption("Extraction error code: " + str(item["error_code"]))
+                for example in item.get("uncovered_examples") or []:
+                    st.caption(f"Uncovered marker at source offset {example.get('offset')}")
+                    st.text(str(example.get("context") or ""))
+                st.info("Full-source review required. No completeness certification is issued.")
+    elif coverage is not None:
+        st.error("Unexpected extraction coverage response.")
+st.divider()
 st.subheader("Regulatory lifecycle review")
 st.caption("Review potential regulatory changes within the selected institution. A detected relationship is not a legal supersession determination.")
 if st.button("Load regulatory lifecycle signals"):
