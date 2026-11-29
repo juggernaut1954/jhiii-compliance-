@@ -71,19 +71,29 @@ div[data-testid="stVerticalBlockBorderWrapper"] {background:#fff;border-radius:1
 st.title("JH III | ARA Compliance")
 st.caption("Institutional test environment · Human decisions required · Not a compliance certification")
 
-if st.sidebar.button("Sign out"):
+def clear_session():
+    # Clear all widget and application state, including unsubmitted form text.
     for k in list(st.session_state.keys()):
-        if k.startswith("ara_"):
-            del st.session_state[k]
-    st.session_state.pop("ara_token", None)
-    st.session_state.pop("ara_access", None)
-    st.session_state.pop("ara_refresh", None)
-    st.session_state.pop("ara_verified_download", None)
-    st.session_state.pop("ara_documents", None)
-    st.session_state.pop("ara_document_scope", None)
-    st.session_state.pop("ara_attach_options", None)
-    st.session_state.pop("ara_attach_entity", None)
+        del st.session_state[k]
+
+if st.sidebar.button("Sign out"):
+    logout_token = st.session_state.get("ara_token")
+    revoked = False
+    if logout_token:
+        try:
+            response = requests.post(BASE + "/auth/v1/logout?scope=local",
+                                     headers={"apikey": KEY, "Authorization": "Bearer " + logout_token},
+                                     timeout=10, allow_redirects=False)
+            revoked = response.status_code in (200, 204)
+        except requests.RequestException:
+            pass
+    clear_session()
+    st.session_state["ara_logout_notice"] = ("Signed out of this session." if revoked or not logout_token
+        else "Local session cleared. Server sign-out could not be confirmed.")
     st.rerun()
+
+if st.session_state.get("ara_logout_notice"):
+    st.info(st.session_state.pop("ara_logout_notice"))
 
 if not st.session_state.get("ara_token"):
     with st.form("login"):
@@ -112,8 +122,9 @@ if access is None and st.session_state.get("ara_refresh"):
         token = st.session_state.ara_token
         access = call("POST", "/rest/v1/rpc/ara_my_access", token, {})
 if access is None:
-    st.warning("Your session is unavailable. Sign out and sign in again.")
-    st.stop()
+    clear_session()
+    st.session_state["ara_logout_notice"] = "Session unavailable. Local session data cleared; sign in again."
+    st.rerun()
 # Clear sensitive cached downloads whenever the authenticated identity changes.
 if st.session_state.get("ara_document_session_token") != token:
     st.session_state.pop("ara_verified_download", None)
@@ -130,9 +141,9 @@ permission_fingerprint = repr(sorted(
     for m in memberships if isinstance(m, dict) and m.get("entity_id")
 ))
 if st.session_state.get("ara_permission_fingerprint") != permission_fingerprint:
-    for cache_key in ("ara_verified_download", "ara_documents", "ara_document_scope",
-                      "ara_attach_options", "ara_attach_entity", "ara_records", "ara_record_scope"):
-        st.session_state.pop(cache_key, None)
+    for cache_key in list(st.session_state.keys()):
+        if cache_key.startswith("ara_") and cache_key not in ("ara_token", "ara_refresh", "ara_document_session_token"):
+            st.session_state.pop(cache_key, None)
     st.session_state["ara_permission_fingerprint"] = permission_fingerprint
 col_a, col_b, col_c = st.columns(3)
 col_a.metric("Authorized institutions", len(entities))
