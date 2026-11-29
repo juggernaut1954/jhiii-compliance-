@@ -353,8 +353,8 @@ if access.get("platform_admin"):
         elif modules is not None:
             st.error("Unexpected industry catalog response.")
     st.divider()
-    st.subheader("Platform administration — evaluation licenses")
-    st.caption("Authorized administrators only. Evaluation access is limited to fictional or non-sensitive test data. Commercial references are manually recorded, not payment confirmations.")
+    st.subheader("Platform administration — 30-day free trials")
+    st.caption("One free 30-day trial per registered institution. Requires completed onboarding, a designated compliance officer and trial authorization. Fictional or non-sensitive test data only; no automatic billing or renewal.")
     if st.button("Load institution licenses"):
         st.session_state["ara_license_admin_loaded"] = True
     if st.session_state.pop("ara_license_admin_notice", None):
@@ -377,8 +377,9 @@ if access.get("platform_admin"):
                         st.caption(str(lic["reason"]))
                     with st.form(f"ara_license_admin_{eid}_{revision}"):
                         decision = st.selectbox("License action", ["Select action", "pending_payment", "evaluation", "suspended", "terminated"])
-                        days = st.number_input("Evaluation days (only for evaluation)", min_value=1, max_value=30, value=30)
-                        reference = st.text_input("Commercial authorization reference (required for evaluation)", max_chars=200)
+                        days = 30
+                        st.caption("Free trial duration: 30 days, once per institution.")
+                        reference = st.text_input("Signed trial terms / authorization reference (required for free trial)", max_chars=200)
                         reason = st.text_area("Reason for license decision", max_chars=2000)
                         confirm = st.checkbox(f"I confirm the license action applies to Institution {eid}. No confidential banking data is authorized.")
                         submit = st.form_submit_button(f"Record license decision — Institution {eid}")
@@ -386,7 +387,7 @@ if access.get("platform_admin"):
                         if decision == "Select action" or not confirm or len(reason.strip()) < 20:
                             st.error("Select an action, confirm the institution and provide a substantive reason.")
                         elif decision == "evaluation" and len(reference.strip()) < 3:
-                            st.error("Evaluation requires a commercial authorization reference.")
+                            st.error("Free trial requires an agreed trial authorization reference.")
                         else:
                             result = call("POST", "/rest/v1/rpc/ara_record_license", token,
                                           {"p_entity": eid, "p_expected_revision": revision,
@@ -410,7 +411,7 @@ if not isinstance(license_info, dict):
     st.stop()
 st.caption("License: " + str(license_info.get("state")) + " | Access: " + str(license_info.get("access_mode")))
 if license_info.get("ends_at"):
-    st.caption("Evaluation ends (UTC): " + str(license_info["ends_at"]))
+    st.caption("Trial or pilot ends (UTC): " + str(license_info["ends_at"]))
 if license_info.get("access_mode") == "blocked":
     st.warning("Operational access has not been activated. Contact JH III Compliance.")
     st.stop()
