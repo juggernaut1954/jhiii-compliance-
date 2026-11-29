@@ -339,6 +339,54 @@ if access.get("platform_admin"):
                                 if call("POST","/rest/v1/rpc/ara_activate_test_subscription",token,{"p_term":tid,"p_reference":ref.strip()}) is not None:
                                     st.rerun()
     st.divider()
+    st.subheader("Sales pipeline — prospect applications")
+    st.caption("Private business inquiries. Verify organization and decision-maker before onboarding. A sales status does not create an institution, authorize a trial or confirm revenue.")
+    if st.button("Load prospect applications"):
+        st.session_state["ara_prospects_loaded"] = True
+    if st.session_state.pop("ara_prospect_notice",None):
+        st.success("Prospect register updated.")
+    if st.session_state.get("ara_prospects_loaded"):
+        prospects = call("POST","/rest/v1/rpc/ara_prospect_register",token,{"p_limit":200})
+        if isinstance(prospects,list):
+            st.caption("Latest 200 applications only. Counts reflect returned records, not lifetime totals.")
+            p1,p2,p3 = st.columns(3)
+            p1.metric("Applications",len(prospects))
+            p2.metric("New",sum(x.get("status")=="new" for x in prospects))
+            p3.metric("Trial invited",sum(x.get("status")=="trial_invited" for x in prospects))
+            selected_industry = st.selectbox("Filter prospects by industry",["All","Banking","Manufacturing","Mining","Insurance","Healthcare","Energy"])
+            selected_status = st.selectbox("Filter by sales status",["All","new","contacted","qualified","demo_scheduled","trial_invited","converted","declined","closed"])
+            filtered = [x for x in prospects if (selected_industry=="All" or x.get("industry")==selected_industry) and (selected_status=="All" or x.get("status")==selected_status)]
+            if not filtered:
+                st.info("No matching applications.")
+            for prospect in filtered:
+                pid = str(prospect["id"])
+                revision = int(prospect["revision"])
+                with st.expander(str(prospect["organization"]) + " — " + str(prospect["industry"]) + " — " + str(prospect["status"])):
+                    for field in ["contact_name","work_email","position","jurisdiction","request_type","goal","created_at","consent_version","status_reason","status_recorded_at"]:
+                        st.text(field.replace("_"," ").title() + ": " + str(prospect.get(field) or "—"))
+                    with st.form(f"ara_prospect_status_{pid}_{revision}"):
+                        next_status=st.selectbox("Record sales status",["Select status","contacted","qualified","demo_scheduled","trial_invited","converted","declined","closed"])
+                        reason=st.text_area("Reason / follow-up notes (no confidential records)",max_chars=1000)
+                        update=st.form_submit_button("Save sales status")
+                    if update:
+                        if next_status=="Select status" or len(reason.strip())<10:
+                            st.error("Select a status and enter a substantive reason.")
+                        elif call("POST","/rest/v1/rpc/ara_record_prospect_status",token,{"p_id":pid,"p_revision":revision,"p_status":next_status,"p_reason":reason.strip()}) is not None:
+                            st.session_state["ara_prospect_notice"]=True
+                            st.rerun()
+                    with st.form(f"ara_prospect_erase_{pid}"):
+                        st.caption("Permanent removal of this prospect and status notes from the live register. Backups and independently created records may remain.")
+                        erase_confirmation=st.text_input("Type ERASE to confirm this specific application")
+                        erase=st.form_submit_button("Erase prospect record")
+                    if erase:
+                        if erase_confirmation!="ERASE":
+                            st.error("Explicit confirmation required.")
+                        elif call("POST","/rest/v1/rpc/ara_erase_prospect",token,{"p_id":pid,"p_confirm":True}) is True:
+                            st.session_state["ara_prospect_notice"]=True
+                            st.rerun()
+        elif prospects is not None:
+            st.error("Unexpected prospect register response.")
+    st.divider()
     st.subheader("Institution onboarding — restricted evaluation")
     st.caption("Register a prospective US institution. Do not enter confidential records. Registration does not grant a license, user access or commercial approval.")
     with st.form("ara_onboarding_create"):
