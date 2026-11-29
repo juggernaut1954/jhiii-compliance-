@@ -153,12 +153,72 @@ with st.expander("View my assigned roles"):
     for membership in memberships:
         st.write("Institution", membership.get("entity_id"), "—", ", ".join(membership.get("roles", [])) or "Member")
 
+if access.get("platform_admin"):
+    st.divider()
+    st.subheader("Platform administration — evaluation licenses")
+    st.caption("Authorized administrators only. Evaluation access is limited to fictional or non-sensitive test data. Commercial references are manually recorded, not payment confirmations.")
+    if st.button("Load institution licenses"):
+        st.session_state["ara_license_admin_loaded"] = True
+    if st.session_state.pop("ara_license_admin_notice", None):
+        st.success("License decision recorded. Current status refreshed below.")
+    if st.session_state.get("ara_license_admin_loaded"):
+        licenses = call("POST", "/rest/v1/rpc/ara_license_admin_overview", token, {})
+        if isinstance(licenses, list):
+            for lic in licenses:
+                eid = int(lic["entity_id"])
+                revision = int(lic["license_revision"])
+                with st.container(border=True):
+                    st.write("**" + str(lic["name"]) + "** — Institution " + str(eid))
+                    st.write("License state: " + str(lic["state"]))
+                    st.write("Access: " + str(lic["access_mode"]))
+                    st.caption("Expires: " + str(lic.get("ends_at") or "Not activated / no fixed end") + " | Revision: " + str(revision))
+                    st.caption("Authorized memberships: " + str(lic.get("active_members", 0)))
+                    if lic.get("commercial_reference"):
+                        st.write("Commercial authorization reference: " + str(lic["commercial_reference"]))
+                    if lic.get("reason"):
+                        st.caption(str(lic["reason"]))
+                    with st.form(f"ara_license_admin_{eid}_{revision}"):
+                        decision = st.selectbox("License action", ["Select action", "pending_payment", "evaluation", "suspended", "terminated"])
+                        days = st.number_input("Evaluation days (only for evaluation)", min_value=1, max_value=30, value=30)
+                        reference = st.text_input("Commercial authorization reference (required for evaluation)", max_chars=200)
+                        reason = st.text_area("Reason for license decision", max_chars=2000)
+                        confirm = st.checkbox(f"I confirm the license action applies to Institution {eid}. No confidential banking data is authorized.")
+                        submit = st.form_submit_button(f"Record license decision — Institution {eid}")
+                    if submit:
+                        if decision == "Select action" or not confirm or len(reason.strip()) < 20:
+                            st.error("Select an action, confirm the institution and provide a substantive reason.")
+                        elif decision == "evaluation" and len(reference.strip()) < 3:
+                            st.error("Evaluation requires a commercial authorization reference.")
+                        else:
+                            result = call("POST", "/rest/v1/rpc/ara_record_license", token,
+                                          {"p_entity": eid, "p_expected_revision": revision,
+                                           "p_state": decision, "p_days": int(days) if decision == "evaluation" else None,
+                                           "p_reference": reference.strip() or None, "p_reason": reason.strip()})
+                            if result is not None:
+                                st.session_state["ara_license_admin_notice"] = True
+                                st.rerun()
+        elif licenses is not None:
+            st.error("Unexpected license overview response.")
+
 st.divider()
 st.subheader("Institution records")
 if not entities:
     st.info("No active institution membership is assigned to this account.")
     st.stop()
 entity = st.selectbox("Authorized institution", entities)
+license_info = call("POST", "/rest/v1/rpc/ara_my_license", token, {"p_entity": int(entity)})
+if not isinstance(license_info, dict):
+    st.error("Institution license could not be confirmed.")
+    st.stop()
+st.caption("License: " + str(license_info.get("state")) + " | Access: " + str(license_info.get("access_mode")))
+if license_info.get("ends_at"):
+    st.caption("Evaluation ends (UTC): " + str(license_info["ends_at"]))
+if license_info.get("access_mode") == "blocked":
+    st.warning("Operational access has not been activated. Contact JH III Compliance.")
+    st.stop()
+if license_info.get("access_mode") == "read_only":
+    st.warning("Operational license unavailable. Existing institutional records remain accessible; guarded operational writes are denied.")
+
 kind = st.selectbox("Record type", ["assessments", "obligations", "evidence", "evidence_reviews", "decisions"])
 if st.button("Load authorized records", type="primary"):
     rows = call("POST", "/rest/v1/rpc/ara_institution_records", token,
