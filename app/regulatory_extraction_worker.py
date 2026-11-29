@@ -301,6 +301,76 @@ def extract(document_id):
         engine.dispose()
 
 
+
+def extract_one_chunk(document_id):
+    """One bounded AI request through the existing secured scheduled worker."""
+    url = os.environ['DATABASE_URL']
+    key = os.environ['OPENAI_API_KEY']
+    if not key.strip():
+        raise ExtractionError('missing_api_configuration')
+    for prefix in ('postgres://', 'postgresql://'):
+        if url.startswith(prefix):
+            url = 'postgresql+psycopg://' + url[len(prefix):]
+            break
+    engine = create_engine(url, poolclass=NullPool, hide_parameters=True,
+                           connect_args={'sslmode': 'require', 'connect_timeout': 10})
+    def rpc(conn, sql, params):
+        with conn.begin():
+            conn.execute(text('SET LOCAL ROLE service_role'))
+            return conn.execute(text(sql), params).scalar_one()
+    attempt_id = None
+    submitted = False
+    try:
+        with engine.connect() as conn:
+            final = rpc(conn, 'SELECT public.ara_worker_finalize_chunks(:doc)', {'doc': document_id})
+            if final['status'] != 'incomplete':
+                print('Chunk publication status: ' + str(final['status']), flush=True)
+                return
+            lease = rpc(conn, 'SELECT public.ara_worker_reserve_chunk(:doc)', {'doc': document_id})
+            if lease['status'] != 'reserved':
+                print('Chunk reservation status: ' + str(lease['status']), flush=True)
+                return
+            attempt_id = lease['attempt_id']
+            body = lease['text']
+            if not isinstance(body, str) or not body or len(body) > 12000:
+                raise ExtractionError('invalid_chunk_source')
+            if lease['end_offset'] - lease['start_offset'] != len(body):
+                raise ExtractionError('invalid_chunk_offsets')
+            doc = {'document_number': str(document_id), 'document_type': lease['document_type'],
+                   'citation': None, 'document_text': body}
+            result, usage = request_candidates(doc, lease['model'], key)
+            rows = validate_candidates(result, body)
+            for row in rows:
+                row['evidence_start'] += lease['start_offset']
+                row['evidence_end'] += lease['start_offset']
+                row.pop('review_notes', None)
+            count = rpc(conn, 'SELECT public.ara_worker_submit_chunk(:attempt, CAST(:rows AS jsonb))',
+                        {'attempt': attempt_id, 'rows': json.dumps(rows, ensure_ascii=False)})
+            submitted = True
+            print(f'Chunk succeeded: document {document_id}, segment {lease["chunk_index"]}, candidates {count}', flush=True)
+            if isinstance(usage, dict):
+                for field in ('input_tokens', 'output_tokens', 'total_tokens'):
+                    if isinstance(usage.get(field), int):
+                        print(f'{field}: {usage[field]}', flush=True)
+            final = rpc(conn, 'SELECT public.ara_worker_finalize_chunks(:doc)', {'doc': document_id})
+            print('Chunk publication status: ' + str(final['status']), flush=True)
+    except Exception as exc:
+        if attempt_id is not None and not submitted:
+            code = error_code(exc)
+            mapped = ('api_error' if code.startswith('api_') else
+                      'evidence_invalid' if code.startswith(('invalid_', 'evidence_', 'duplicate_')) else
+                      'network_error')
+            try:
+                with engine.connect() as conn:
+                    rpc(conn, 'SELECT public.ara_worker_fail_chunk(:attempt, :error)',
+                        {'attempt': attempt_id, 'error': mapped})
+            except Exception:
+                print('Chunk failure recording unconfirmed', flush=True)
+        raise ExtractionError(error_code(exc)) from None
+    finally:
+        engine.dispose()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('document_id', type=int)
@@ -308,7 +378,13 @@ def main():
     if args.document_id < 1:
         parser.error('document_id must be positive')
     try:
-        extract(args.document_id)
+        pilot = os.environ.get('ARA_CHUNK_PILOT_DOCUMENT', '').strip()
+        if pilot:
+            if not pilot.isdecimal() or int(pilot) < 1:
+                raise ExtractionError('invalid_chunk_pilot_document')
+            extract_one_chunk(int(pilot))
+        else:
+            extract(args.document_id)
     except Exception as exc:
         print(f'ARA extraction failed: {error_code(exc)}', flush=True)
         return 1
