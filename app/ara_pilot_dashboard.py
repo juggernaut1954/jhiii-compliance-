@@ -69,7 +69,7 @@ div[data-testid="stVerticalBlockBorderWrapper"] {background:#fff;border-radius:1
 .stButton button[kind="primary"] {background:#164b85;color:#fff}
 </style>""", unsafe_allow_html=True)
 st.title("JH III | ARA Compliance")
-st.caption("Institutional test environment · Human decisions required · Not a compliance certification")
+st.caption("V1.0 controlled-pilot release candidate · Fictional institutional data only · Human decisions required · Not a compliance certification")
 
 def clear_session():
     # Clear all widget and application state, including unsubmitted form text.
@@ -620,7 +620,7 @@ else:
 
 st.divider()
 st.subheader("Automatic extraction queue")
-st.caption("Final rules are prioritized; published documents are skipped. Each scheduled invocation processes at most one source segment.")
+st.caption("Final rules are prioritized; published documents are skipped. Scheduled invocations process bounded batches (up to three segments by default), subject to the shared daily processing limit.")
 if st.button("Load extraction queue"):
     queue = call("POST", "/rest/v1/rpc/ara_chunk_queue_overview", token, {"p_entity": int(entity)})
     if isinstance(queue, dict):
