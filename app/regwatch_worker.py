@@ -239,7 +239,27 @@ def pilot_document(doc, expected_slug, expected_name, today):
     return number, title, published, names, html, raw
 
 
-def pilot_fetch_text(url):
+def pilot_fetch_text(url, number):
+    import re
+    from html.parser import HTMLParser
+
+    class PreformattedText(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.depth = 0
+            self.blocks = []
+        def handle_starttag(self, tag, attrs):
+            if tag == "pre":
+                if self.depth == 0:
+                    self.blocks.append([])
+                self.depth += 1
+        def handle_endtag(self, tag):
+            if tag == "pre" and self.depth:
+                self.depth -= 1
+        def handle_data(self, data):
+            if self.depth:
+                self.blocks[-1].append(data)
+
     with requests.get(url, timeout=(10, 25), stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
             raise RuntimeError("text_http_" + str(response.status_code))
@@ -249,10 +269,32 @@ def pilot_fetch_text(url):
             if len(chunks) > MAX_TEXT_BYTES:
                 raise ValueError("document_exceeds_pilot_limit")
     body = bytes(chunks).decode("utf-8-sig", errors="strict")
-    if len(body.strip()) < 100 or body.lstrip().lower().startswith(("<html", "<!doctype", "<?xml")):
+    if body.lstrip().lower().startswith(("<html", "<!doctype", "<?xml")):
+        parser = PreformattedText()
+        parser.feed(body)
+        parser.close()
+        if len(parser.blocks) != 1 or parser.depth:
+            raise ValueError("invalid_preformatted_document")
+        body = "".join(parser.blocks[0])
+    if len(body.strip()) < 100 or "\x00" in body:
         raise ValueError("invalid_plain_text")
+    if not re.search(r"Federal Register", body[:4000], re.I) or not re.search(
+        r"FR\s+Doc(?:ument)?\s*(?:No\.?\s*:?\s*)?" + re.escape(number) + r"(?![0-9])", body, re.I
+    ):
+        raise ValueError("document_identity_not_confirmed")
     return body
 
+
+def pilot_error_code(exc):
+    # Only known validation labels, never exception strings containing URLs or secrets.
+    allowed = {"invalid_document_number", "invalid_title", "invalid_publication", "agency_not_verified",
+        "invalid_source_url", "html_identity_mismatch", "text_identity_mismatch",
+        "document_exceeds_pilot_limit", "invalid_preformatted_document", "invalid_plain_text",
+        "document_identity_not_confirmed", "invalid_discovery_response"}
+    value = str(exc)
+    if value in allowed or (value.startswith(("text_http_", "discovery_http_")) and value.rsplit("_",1)[-1].isdigit()):
+        return value
+    return type(exc).__name__
 
 def poll_industry_pilots():
     import hashlib
@@ -302,7 +344,7 @@ def poll_industry_pilots():
                             break
                         downloads += 1
                         attempted += 1
-                        body = pilot_fetch_text(raw)
+                        body = pilot_fetch_text(raw, number)
                         digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
                         effective = doc.get("effective_on")
                         if effective:
@@ -329,11 +371,11 @@ def poll_industry_pilots():
                         break
                     except Exception as exc:
                         failed += 1
-                        errors.append(slug + ":" + type(exc).__name__)
+                        errors.append(slug + ":" + pilot_error_code(exc))
                         continue
             except Exception as exc:
                 failed += 1
-                errors.append(slug + ":" + type(exc).__name__)
+                errors.append(slug + ":" + pilot_error_code(exc))
         print("Industry pilot intake: discovered=%s attempted=%s inserted=%s duplicates=%s failed=%s" % (discovered,attempted,inserted,duplicates,failed))
     finally:
         try:
