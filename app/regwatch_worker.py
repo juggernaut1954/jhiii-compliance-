@@ -195,12 +195,16 @@ def poll():
 # Bounded federal discovery for the five additional pilot industries.
 # This is publication intake, not a legal applicability decision.
 PILOT_SOURCE = "federal_register_industry_pilot"
+# Separate run ledger for the rule-focused pilot, with the same canonical document source.
+PILOT_POLL_SOURCE = "federal_register_industry_rules_pilot"
 PILOT_AGENCIES = (
     ("occupational-safety-and-health-administration", "Occupational Safety and Health Administration"),
     ("mine-safety-and-health-administration", "Mine Safety and Health Administration"),
     ("centers-for-medicare-medicaid-services", "Centers for Medicare & Medicaid Services"),
     ("food-and-drug-administration", "Food and Drug Administration"),
     ("pipeline-and-hazardous-materials-safety-administration", "Pipeline and Hazardous Materials Safety Administration"),
+    ("environmental-protection-agency", "Environmental Protection Agency"),
+    ("federal-energy-regulatory-commission", "Federal Energy Regulatory Commission"),
 )
 MAX_TEXT_BYTES = 240000
 
@@ -290,7 +294,7 @@ def pilot_error_code(exc):
     allowed = {"invalid_document_number", "invalid_title", "invalid_publication", "agency_not_verified",
         "invalid_source_url", "html_identity_mismatch", "text_identity_mismatch",
         "document_exceeds_pilot_limit", "invalid_preformatted_document", "invalid_plain_text",
-        "document_identity_not_confirmed", "invalid_discovery_response"}
+        "document_identity_not_confirmed", "invalid_discovery_response", "unexpected_rule_filter_result"}
     value = str(exc)
     if value in allowed or (value.startswith(("text_http_", "discovery_http_")) and value.rsplit("_",1)[-1].isdigit()):
         return value
@@ -308,18 +312,19 @@ def poll_industry_pilots():
         with engine.begin() as conn:
             conn.execute(text("SELECT pg_advisory_xact_lock(719023, 9)"))
             conn.execute(text("""UPDATE public.regulatory_poll_runs SET status='error',finished_at=now(),error='worker_timeout'
-                WHERE source=:source AND status='running' AND started_at<now()-interval '20 minutes'"""), {"source": PILOT_SOURCE})
+                WHERE source=:source AND status='running' AND started_at<now()-interval '20 minutes'"""), {"source": PILOT_POLL_SOURCE})
             if conn.execute(text("""SELECT 1 FROM public.regulatory_poll_runs WHERE source=:source AND
-                 (status='running' OR (status='ok' AND started_at>=date_trunc('day',now(),'UTC'))) LIMIT 1"""), {"source": PILOT_SOURCE}).first():
+                 (status='running' OR (status='ok' AND started_at>=date_trunc('day',now(),'UTC'))) LIMIT 1"""), {"source": PILOT_POLL_SOURCE}).first():
                 return
-            run_id = conn.execute(text("INSERT INTO public.regulatory_poll_runs(source,status) VALUES(:source,'running') RETURNING id"), {"source": PILOT_SOURCE}).scalar_one()
+            run_id = conn.execute(text("INSERT INTO public.regulatory_poll_runs(source,status) VALUES(:source,'running') RETURNING id"), {"source": PILOT_POLL_SOURCE}).scalar_one()
         for slug, name in PILOT_AGENCIES:
             try:
                 response = requests.get(API, params={
                     "conditions[agencies][]": slug,
+                    "conditions[type][]": "RULE",
                     "conditions[publication_date][gte]": (today-timedelta(days=365)).isoformat(),
                     "conditions[publication_date][lte]": today.isoformat(),
-                    "per_page": 12, "order": "newest",
+                    "per_page": 30, "order": "newest",
                     "fields[]": ["document_number","title","html_url","raw_text_url","publication_date","type","agencies","citation","effective_on","pdf_url"],
                 }, timeout=(10,25), allow_redirects=False)
                 if response.status_code != 200:
@@ -331,8 +336,10 @@ def poll_industry_pilots():
                 discovered += len(records)
                 # At most one new document per agency per run, and two text downloads per agency.
                 downloads = 0
-                for doc in records[:12]:
+                for doc in records[:30]:
                     try:
+                        if doc.get("type") != "Rule":
+                            raise ValueError("unexpected_rule_filter_result")
                         number,title,published,names,html,raw = pilot_document(doc,slug,name,today)
                         with engine.begin() as conn:
                             exists = conn.execute(text("""SELECT 1 FROM public.regulatory_documents
