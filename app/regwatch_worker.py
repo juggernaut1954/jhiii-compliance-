@@ -314,7 +314,9 @@ def poll_industry_pilots():
             conn.execute(text("""UPDATE public.regulatory_poll_runs SET status='error',finished_at=now(),error='worker_timeout'
                 WHERE source=:source AND status='running' AND started_at<now()-interval '20 minutes'"""), {"source": PILOT_POLL_SOURCE})
             if conn.execute(text("""SELECT 1 FROM public.regulatory_poll_runs WHERE source=:source AND
-                 (status='running' OR (status='ok' AND started_at>=date_trunc('day',now(),'UTC'))) LIMIT 1"""), {"source": PILOT_POLL_SOURCE}).first():
+                 (status='running' OR (status='ok' AND started_at>=date_trunc('day',now(),'UTC'))
+                  OR (status='error' AND (error LIKE '%text_http_429%' OR error LIKE '%discovery_http_429%')
+                      AND coalesce(finished_at,started_at)>now()-interval '24 hours')) LIMIT 1"""), {"source": PILOT_POLL_SOURCE}).first():
                 return
             run_id = conn.execute(text("INSERT INTO public.regulatory_poll_runs(source,status) VALUES(:source,'running') RETURNING id"), {"source": PILOT_POLL_SOURCE}).scalar_one()
         for slug, name in PILOT_AGENCIES:
@@ -378,11 +380,19 @@ def poll_industry_pilots():
                         break
                     except Exception as exc:
                         failed += 1
-                        errors.append(slug + ":" + pilot_error_code(exc))
+                        code = pilot_error_code(exc)
+                        errors.append(slug + ":" + code)
+                        if code in ("text_http_429", "discovery_http_429"):
+                            print("Industry pilot intake paused: source rate limit; 24-hour cooldown")
+                            return
                         continue
             except Exception as exc:
                 failed += 1
-                errors.append(slug + ":" + pilot_error_code(exc))
+                code = pilot_error_code(exc)
+                errors.append(slug + ":" + code)
+                if code in ("text_http_429", "discovery_http_429"):
+                    print("Industry pilot intake paused: source rate limit; 24-hour cooldown")
+                    return
         print("Industry pilot intake: discovered=%s attempted=%s inserted=%s duplicates=%s failed=%s" % (discovered,attempted,inserted,duplicates,failed))
     finally:
         try:
