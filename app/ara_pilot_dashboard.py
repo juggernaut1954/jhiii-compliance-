@@ -419,8 +419,8 @@ if access.get("platform_admin"):
                 with st.expander(str(profile["name"]) + " — " + str(profile["industry"])):
                     st.json(profile)
     st.divider()
-    st.subheader("Industry modules — regulatory source catalog")
-    st.caption("Reference catalog only. Sources are not connected to live ingestion through this catalog. Module coverage and commercial readiness require separate validation.")
+    st.subheader("Industry modules — source catalog and draft controls")
+    st.caption("Source catalog and review-required controls. Catalog sources are not connected to live ingestion. Industry-specific workflow validation and legal review are required before commercial use.")
     if st.button("Load industry modules", key="ara_load_industry_modules"):
         st.session_state["ara_industry_catalog_loaded"] = True
     if st.session_state.get("ara_industry_catalog_loaded"):
@@ -432,6 +432,17 @@ if access.get("platform_admin"):
                     st.write("Validation: " + str(module["validation_stage"]).replace("_", " "))
                     st.write("Commercial approval: " + ("Approved" if module.get("approved_for_commercial_use") else "Not approved"))
                     st.caption(str(module.get("scope_note", "")))
+                    controls = module.get("control_templates", [])
+                    st.write("Draft regulatory controls: " + str(len(controls)))
+                    if controls:
+                        st.warning("Review-required templates only. Not accepted obligations, automated legal determinations, or commercial approval.")
+                    for control in controls:
+                        st.markdown("**" + str(control["control_code"]) + " — " + str(control["title"]) + "**")
+                        st.caption(str(control["citation"]) + " | Source checked: " + str(control["source_checked_on"]))
+                        for key, label in [("applicability", "Applicability"), ("control_summary", "Control"), ("timing_note", "Timing"), ("suggested_owner", "Suggested owner"), ("evidence_expectation", "Expected evidence")]:
+                            st.write(label + ": " + str(control[key]))
+                        st.write(str(control["source_url"]))
+                        st.divider()
                     for source in module.get("sources", []):
                         st.write(str(source["name"]))
                         st.caption(str(source["jurisdiction"]) + " | " + str(source["type"]).replace("_", " ") + " | Catalog monitoring: " + ("Active" if source.get("catalog_active") else "Inactive"))
