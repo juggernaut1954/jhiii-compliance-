@@ -1171,13 +1171,21 @@ if license_info.get("state") == "internal_pilot" and license_info.get("access_mo
             st.error("Unexpected lifecycle queue response.")
     st.divider()
     st.subheader("Pending regulatory candidate reviews")
+    st.caption("Extraction verification is distinct from legal applicability. No automated approval.")
+    scope = st.selectbox("Review source group", ["all", "expansion", "other"],
+                         format_func=lambda x: {"all":"All sources", "expansion":"Expansion industry sources", "other":"Other sources"}[x])
+    after = st.number_input("Start after candidate ID (0 = first page)", min_value=0, step=1, value=0)
     if st.button("Load pending queue", type="primary"):
-        queue = call("POST", "/rest/v1/rpc/ara_pending_review_queue", token, {"p_limit": 25})
-        if queue is not None:
+        queue = call("POST", "/rest/v1/rpc/ara_filtered_review_queue", token,
+                     {"p_scope": scope, "p_after": int(after), "p_limit": 25})
+        if isinstance(queue, list):
             st.session_state["ara_queue"] = queue
-    if "ara_queue" in st.session_state:
+            st.session_state["ara_queue_filter"] = (scope, int(after))
+    if "ara_queue" in st.session_state and st.session_state.get("ara_queue_filter") == (scope, int(after)):
         queue = st.session_state["ara_queue"]
         st.caption(f"{len(queue)} pending regulatory candidate(s) returned")
+        if len(queue) == 25:
+            st.caption("For the next page, set Start after candidate ID to " + str(queue[-1]["id"]) + " and reload.")
         if not queue:
             st.info("No pending regulatory candidates.")
         for candidate in queue:
@@ -1191,6 +1199,16 @@ if license_info.get("state") == "internal_pilot" and license_info.get("access_mo
                 b.write(str(candidate.get("review_status") or "Unknown").title())
                 d.caption("Effective date")
                 d.write(str(candidate.get("effective_date") or "Not supplied"))
+                st.write("Publication type: " + str(candidate.get("document_type") or "Unknown"))
+                st.write("Model-suggested legal effect: " + str(candidate.get("suggested_legal_effect") or "Unknown"))
+                st.write("Potential covered parties: " + str(candidate.get("potential_covered_parties") or "Not supplied"))
+                st.write("Candidate interpretation: " + str(candidate.get("requirement_text") or "Not supplied"))
+                if candidate.get("binding_source_blocked"):
+                    st.warning("Expansion notice or proposal: cannot independently establish binding applicability.")
+                if candidate.get("source_evidence_matches") is True:
+                    st.caption("Stored quotation matches source text exactly. This does not establish legal accuracy.")
+                else:
+                    st.error("Source evidence match not established. Investigate before verification.")
                 source = str(candidate.get("official_url") or "")
                 if source.startswith("https://"):
                     st.link_button("View official source", source)
