@@ -432,6 +432,17 @@ if access.get("platform_admin"):
                     st.write("Validation: " + str(module["validation_stage"]).replace("_", " "))
                     st.write("Commercial approval: " + ("Approved" if module.get("approved_for_commercial_use") else "Not approved"))
                     st.caption(str(module.get("scope_note", "")))
+                    pipeline = module.get("pipeline", {})
+                    st.caption("Agency-screened counts may overlap industries and do not establish legal applicability.")
+                    p1, p2, p3 = st.columns(3)
+                    p1.metric("Screened documents", pipeline.get("screened_documents", 0))
+                    p2.metric("Extraction published", pipeline.get("published_documents", 0))
+                    p3.metric("Pending review", pipeline.get("pending_candidates", 0))
+                    st.caption("Queued documents: " + str(pipeline.get("queued_documents", 0)) + " | Verified candidates: " + str(pipeline.get("verified_candidates", 0)) + " | Total candidates: " + str(pipeline.get("total_candidates", 0)))
+                    if module.get("external_evaluation_allowed"):
+                        st.info("Controlled external evaluation permitted, subject to individual onboarding and trial authorization. Not production certification.")
+                    else:
+                        st.warning("Internal testing only. External evaluation blocked by database readiness gate.")
                     controls = module.get("control_templates", [])
                     st.write("Draft regulatory controls: " + str(len(controls)))
                     if controls:
@@ -451,7 +462,7 @@ if access.get("platform_admin"):
             st.error("Unexpected industry catalog response.")
     st.divider()
     st.subheader("Platform administration — 30-day free trials")
-    st.caption("One free 30-day trial per registered institution. Requires completed onboarding, a designated compliance officer and trial authorization. Fictional or non-sensitive test data only; no automatic billing or renewal.")
+    st.caption("One free 30-day trial per eligible registered institution. Requires industry readiness, completed onboarding, a designated compliance officer and trial authorization. Fictional or non-sensitive test data only; no automatic billing or renewal.")
     if st.button("Load institution licenses"):
         st.session_state["ara_license_admin_loaded"] = True
     if st.session_state.pop("ara_license_admin_notice", None):
