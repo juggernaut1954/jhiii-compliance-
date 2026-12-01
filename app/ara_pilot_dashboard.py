@@ -6,6 +6,7 @@ Never configure a service_role/secret key here.
 """
 import os
 import hashlib
+from decimal import Decimal, InvalidOperation
 import uuid
 from html import escape
 import requests
@@ -59,6 +60,55 @@ def call(method, path, token=None, payload=None, quiet=False):
         if not quiet:
             st.error("Request failed: " + type(exc).__name__)
         return None
+
+
+def render_signed_savings_summary(entity_id, token):
+    """Display reviewed financial results without implying actual verified savings or payable fees."""
+    records = call("POST", "/rest/v1/rpc/ara_savings_financial_summary",
+                   token, {"p_entity": int(entity_id)})
+    if not isinstance(records, list):
+        st.warning("Financial summary unavailable. No savings values are assumed.")
+        return
+    if not records:
+        st.info("No financial measurement periods recorded for this institution.")
+        return
+
+    def fmt(value, suffix="", prefix=""):
+        if value is None:
+            return "Not available"
+        try:
+            amount = Decimal(str(value))
+            if not amount.is_finite():
+                return "Not available"
+            return ("-" if amount < 0 else "") + prefix + f"{abs(amount):,.2f}" + suffix
+        except (InvalidOperation, ValueError, TypeError):
+            return "Not available"
+
+    status_labels = {
+        "awaiting_baseline_acceptance": "Awaiting baseline acceptance",
+        "awaiting_measurement": "Awaiting measurement",
+        "awaiting_independent_review": "Awaiting independent review",
+        "rejected": "Measurement rejected",
+        "review_accepted_reference_only": "Review accepted — references only",
+    }
+    st.caption("Amounts are USD, per measurement period. Supporting documents are not independently authenticated. Fees are simulated, not payable.")
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        status = record.get("measurement_status")
+        with st.container(border=True):
+            st.write("Measurement period: " + str(record.get("period_start", "")) +
+                     " to " + str(record.get("period_end", "")))
+            st.caption(status_labels.get(status, "Unknown measurement status"))
+            if status != "review_accepted_reference_only":
+                st.info("Financial results withheld until independent review accepts the measurement.")
+                continue
+            st.metric("Net cash savings before fee", fmt(record.get("signed_net_cash_savings"), prefix="$"))
+            st.metric("Customer cash savings after simulated fee", fmt(record.get("signed_customer_cash_savings_after_fee"), prefix="$"))
+            st.metric("Simulated performance fee", fmt(record.get("simulated_performance_fee"), prefix="$"))
+            st.metric("Net savings percentage", fmt(record.get("net_savings_percent"), suffix="%"))
+            st.metric("Recovered employee hours (not cash)", fmt(record.get("recovered_hours")))
+            st.caption("Reference review is not proof of source-document authenticity or production fee authorization.")
 
 st.markdown("""<style>
 .stApp {background:#f5f7fb;color:#172b4d}
@@ -213,6 +263,8 @@ if access.get("platform_admin"):
                                 "p_scope":baseline_scope.strip(),"p_evidence":baseline_evidence.strip(),"p_agreement":agreement.strip()})
                     if bid is not None:
                         st.success("Proposed baseline #" + str(bid) + " — awaiting institutional acceptance.")
+            if st.button("Load signed financial summary", key="ara_admin_signed_savings"):
+                render_signed_savings_summary(savings_entity, token)
             if st.button("Load institution savings register", key="ara_admin_savings_register"):
                 records = call("POST", "/rest/v1/rpc/ara_savings_register", token, {"p_entity":savings_entity})
                 if isinstance(records,list):
@@ -1348,6 +1400,9 @@ if "compliance_officer" in roles:
     st.divider()
 st.subheader("Institution savings and performance-fee register")
 st.caption("Fictional evaluation data only. Recorded acceptance and review references are not independently validated signatures or payment authorizations.")
+if any(role in roles for role in ("compliance_officer", "independent_reviewer", "auditor")):
+    if st.button("Load signed financial summary", key=f"ara_client_signed_savings_{entity}"):
+        render_signed_savings_summary(entity, token)
 if st.button("Load savings register", key=f"ara_savings_register_{entity}"):
     st.session_state[f"ara_savings_register_loaded_{entity}"] = True
 if st.session_state.get(f"ara_savings_register_loaded_{entity}"):
