@@ -5,6 +5,7 @@ on:
     paths:
       - 'app/ara_pilot_dashboard.py'
       - 'tests/test_signed_savings_dashboard.py'
+      - 'tests/test_commercial_app_smoke.py'
       - '.github/workflows/commercial-dashboard-test.yml'
 permissions:
   contents: read
@@ -17,5 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: pip install -r requirements.txt
       - run: python -m py_compile app/ara_pilot_dashboard.py
       - run: python -m unittest discover -s tests -p test_signed_savings_dashboard.py -v
+
+      - run: python -m unittest discover -s tests -p test_commercial_app_smoke.py -v
